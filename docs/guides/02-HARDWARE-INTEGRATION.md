@@ -49,7 +49,7 @@ sudo chmod 666 /dev/ttyUSB* /dev/ttyACM* /dev/ttyTHS* /dev/video* 2>/dev/null ||
 ```bash
 python3 src/hardware_drivers/hardware_sniffer.py
 ```
-或在 Web 控制台进入 **「4. 真实硬件接入（嗅探 · 实时相机）」** 点击 **「一键嗅探全部硬件设备」**（对应接口 `GET /api/hardware/sniff`）。
+或在 Web 控制台进入 **「4. 万能真机接入（`/#/hardware`）」** 点击 **「一键万能探测」**（对应接口 `GET /api/v1/hardware/sniff`，同时支持「插拔对比向导」与「一键复制 AI 诊断包」）。
 
 ---
 
