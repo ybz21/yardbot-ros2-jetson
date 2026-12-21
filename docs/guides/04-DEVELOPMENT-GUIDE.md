@@ -74,7 +74,7 @@ src/
 
 ## 3. Web 后端 FastAPI HTTP API 完整契约（`src/yardbot_web/server.py` · 统一 `/api/v1/*` · Swagger `/docs`）
 
-> 单端口（`:8080`）架构：后端统一 `/api/v1/*`，前端由后端托管并统一使用 `/#/` Hash 路由（`/#/mapping`、`/#/navigation`、`/#/faces`、`/#/hardware`）。开发态可设置 `YARDBOT_FRONTEND_DEV_URL=http://127.0.0.1:5173` 实现单端口代理 Vite 热更新。
+> 单端口（`:8080`）架构：后端统一 `/api/v1/*`，前端由后端托管并统一使用 `/#/` Hash 路由（`/#/mapping`、`/#/navigation`、`/#/faces`、`/#/hardware`，以及独立全屏视窗 `/#/view/rviz`、`/#/view/gazebo`、`/#/view/camera`）。开发态可设置 `YARDBOT_FRONTEND_DEV_URL=http://127.0.0.1:5173` 实现单端口代理 Vite 热更新。
 
 | 分类 | 接口 | 方法 | 请求体 / 返回说明 |
 | :--- | :--- | :---: | :--- |
@@ -87,11 +87,12 @@ src/
 | **地图库** | `/api/v1/maps` & `/api/v1/maps/{name}.png` | `GET` | 获取已保存地图列表及预览 PNG |
 | **遥控** | `/api/v1/teleop` | `POST` | `{"vx": 0.4, "wz": 0.0}` — 实时发布 `/cmd_vel` |
 | **导航** | `/api/v1/nav/start` | `POST` | `{"map": "courtyard_map"}` — 启动 Nav2 导航栈 |
-| **导航** | `/api/v1/nav/patrol` | `POST` | `{"waypoints": [{"x", "y", "yaw", "name", "pause"}], "greet_enabled": true, "match_threshold": 0.70, "loop": false}` |
+| **导航算法** | `/api/v1/nav/algo` | `POST` | `{"planner_id": "GridBased"\|"Dijkstra", "controller_id": "FollowPath"\|"RPP"}` — 实时热切换全局/局部算法 |
+| **导航** | `/api/v1/nav/patrol` | `POST` | `{"waypoints": [...], "planner_id", "controller_id", "greet_enabled": true, "match_threshold": 0.45, "loop": false}`（待机态自动拉起 Nav2） |
 | **导航** | `/api/v1/nav/stop` / `/api/v1/stack/stop` | `POST` | 急停巡逻 / 停止全部任务栈 |
 | **路线** | `/api/v1/routes` & `/api/v1/routes/save` | `GET/POST` | 读取/持久化巡逻航点路线至 `~/ros2_slam_ws/saved_routes.json` |
-| **人脸** | `/api/v1/faces` / `/api/v1/faces/enroll` / `/api/v1/faces/{key}` | `GET/POST/DELETE` | 查询底库、上传 Base64 或 `{"source":"camera"}` 抓拍录入（自动热更新）、删除 |
-| **相机流** | `/api/v1/camera/snapshot.jpg` & `/api/v1/stream/camera` | `GET` | 叠加人脸识别框与问候横幅的实时 JPEG 帧 / MJPEG 视频流 |
+| **人脸** | `/api/v1/faces` / `/api/v1/faces/enroll` / `/api/v1/faces/{key}` | `GET/POST/DELETE` | 查询底库与深度引擎（YuNet+SFace ONNX）、上传 Base64 或 `{"source":"camera"}` 抓拍录入、删除 |
+| **实景视窗** | `/api/v1/gazebo/snapshot.jpg` & `/api/v1/camera/snapshot.jpg` & `/api/v1/stream/camera` | `GET` | Gazebo 3D 实时视窗（仿真模式）与叠加 YuNet+SFace 识别框的相机实时帧 / MJPEG 视频流 |
 | **万能探测** | `/api/v1/hardware/sniff` / `diff/baseline` / `diff/compare` / `auto_apply` / `ai_prompt` | `GET/POST` | 全总线嗅探 / 热插拔对比 / 智能推荐配置 / 生成 Vibe Coder AI 诊断包 |
 | **硬件控制** | `/api/v1/hardware/config` / `start` / `stop` / `bringup_all` / `stop_all` | `GET/POST` | 持久化配置并独立或一键启停 `camera` / `lidar` / `chassis` 真实硬件驱动 |
 | **日志** | `/api/v1/hardware/logs/{target}` | `GET` | 查看 `camera` / `lidar` / `chassis` / `stack` 最新 80 行运行日志 |
