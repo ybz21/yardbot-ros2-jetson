@@ -865,11 +865,12 @@ class ProcessController:
         self._stop_gazebo_capture()
         env = os.environ.copy()
         env['DISPLAY'] = ':98'
-        # Lightweight 2 FPS x11grab to JPEG for live Gazebo 3D preview in Web Console
+        # Lightweight 2 FPS x11grab cropped directly to Gazebo 3D courtyard viewport (no sidebar / black borders)
         cmd = [
             'ffmpeg', '-y', '-loglevel', 'error',
             '-f', 'x11grab', '-video_size', '960x540', '-framerate', '2', '-i', ':98',
-            '-q:v', '6', '-f', 'image2', '-update', '1', '/tmp/yardbot_gazebo.jpg',
+            '-vf', 'crop=350:300:270:73,scale=700:600:flags=lanczos',
+            '-q:v', '5', '-f', 'image2', '-update', '1', '/tmp/yardbot_gazebo.jpg',
         ]
         try:
             self.gz_cap_proc = subprocess.Popen(cmd, env=env, preexec_fn=os.setsid, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
