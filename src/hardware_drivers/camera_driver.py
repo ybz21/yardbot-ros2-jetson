@@ -24,6 +24,27 @@ from sensor_msgs.msg import Image
 from std_msgs.msg import String
 
 
+CAMERA_TYPES = ('usb_v4l2', 'jetson_csi', 'rtsp', 'realsense', 'orbbec')
+
+
+def build_csi_gstreamer_pipeline(
+    sensor_id: int = 0,
+    width: int = 640,
+    height: int = 480,
+    fps: int = 15,
+    flip_method: int = 0,
+) -> str:
+    """Build NVIDIA Jetson hardware-accelerated nvarguscamerasrc GStreamer pipeline (IMX219/IMX477)."""
+    return (
+        f'nvarguscamerasrc sensor-id={int(sensor_id)} ! '
+        f'video/x-raw(memory:NVMM), width=(int){int(width)}, height=(int){int(height)}, '
+        f'format=(string)NV12, framerate=(fraction){int(fps)}/1 ! '
+        f'nvvidconv flip-method={int(flip_method)} ! '
+        f'video/x-raw, width=(int){int(width)}, height=(int){int(height)}, format=(string)BGRx ! '
+        f'videoconvert ! video/x-raw, format=(string)BGR ! appsink drop=true max-buffers=1'
+    )
+
+
 def compute_backoff(attempt: int, base: float = 1.0, max_backoff: float = 5.0) -> float:
     """Compute exponential backoff delay (1s -> 2s -> 4s -> 5s cap)."""
     if attempt <= 0:
@@ -34,7 +55,11 @@ def compute_backoff(attempt: int, base: float = 1.0, max_backoff: float = 5.0) -
 class RealCameraDriver(Node):
     def __init__(self):
         super().__init__('real_camera_driver')
+        self.declare_parameter('camera_type', 'usb_v4l2')
         self.declare_parameter('device', '/dev/video0')
+        self.declare_parameter('rtsp_url', '')
+        self.declare_parameter('sensor_id', 0)
+        self.declare_parameter('flip_method', 0)
         self.declare_parameter('width', 640)
         self.declare_parameter('height', 480)
         self.declare_parameter('fps', 15)
@@ -44,7 +69,11 @@ class RealCameraDriver(Node):
         self.declare_parameter('reconnect_min_sec', 1.0)
         self.declare_parameter('reconnect_max_sec', 5.0)
 
+        self.camera_type = str(self.get_parameter('camera_type').value).strip().lower() or 'usb_v4l2'
         self.device = str(self.get_parameter('device').value)
+        self.rtsp_url = str(self.get_parameter('rtsp_url').value).strip()
+        self.sensor_id = int(self.get_parameter('sensor_id').value)
+        self.flip_method = int(self.get_parameter('flip_method').value)
         self.width = int(self.get_parameter('width').value)
         self.height = int(self.get_parameter('height').value)
         self.fps = max(1, int(self.get_parameter('fps').value))
@@ -118,19 +147,40 @@ class RealCameraDriver(Node):
             return None, None
 
     def _open_camera(self) -> bool:
-        """Open camera with V4L2 MJPG -> V4L2 YUYV -> default backend fallback."""
+        """Open camera according to camera_type (usb_v4l2 / jetson_csi / rtsp / realsense / orbbec)."""
         self.release_capture()
-        src = int(self.device) if self.device.isdigit() else self.device
-        v4l2_backend = getattr(cv2, 'CAP_V4L2', None)
-
         attempts = []
-        if v4l2_backend is not None:
-            attempts.append((v4l2_backend, 'MJPG'))
-            attempts.append((v4l2_backend, 'YUYV'))
-        attempts.append((None, ''))
 
-        for backend, fmt in attempts:
-            cap, frame = self._try_open_with_backend(src, backend, fmt)
+        is_rtsp = self.camera_type == 'rtsp' or self.device.startswith(('rtsp://', 'http://', 'https://'))
+        if self.camera_type == 'jetson_csi':
+            pipeline = build_csi_gstreamer_pipeline(
+                sensor_id=self.sensor_id,
+                width=self.width,
+                height=self.height,
+                fps=self.fps,
+                flip_method=self.flip_method,
+            )
+            gst_backend = getattr(cv2, 'CAP_GSTREAMER', None)
+            attempts.append((pipeline, gst_backend, 'NVARGUS_CSI'))
+            src = int(self.device) if self.device.isdigit() else self.device
+            attempts.append((src, None, 'DEFAULT'))
+        elif is_rtsp:
+            url = self.rtsp_url or self.device
+            ffmpeg_backend = getattr(cv2, 'CAP_FFMPEG', None)
+            if ffmpeg_backend is not None:
+                attempts.append((url, ffmpeg_backend, 'RTSP_FFMPEG'))
+            attempts.append((url, None, 'RTSP_DEFAULT'))
+        else:
+            src = int(self.device) if self.device.isdigit() else self.device
+            v4l2_backend = getattr(cv2, 'CAP_V4L2', None)
+            if v4l2_backend is not None:
+                attempts.append((src, v4l2_backend, 'MJPG'))
+                attempts.append((src, v4l2_backend, 'YUYV'))
+            attempts.append((src, None, ''))
+
+        for target_src, backend, fmt in attempts:
+            fourcc = fmt if fmt in ('MJPG', 'YUYV') else ''
+            cap, frame = self._try_open_with_backend(target_src, backend, fourcc)
             if cap is not None:
                 self.cap = cap
                 self.connected = True
