@@ -70,6 +70,7 @@ yardbot-ros2-jetson/
 │   ├── courtyard_map.pgm / .yaml / .png
 │   └── slam_map.pgm / .yaml / .png
 ├── docs/                              # 文档、技术路线图、性能数据与效果截图
+│   ├── DEVELOPMENT_GUIDE.md           # 二次开发指南（架构、ROS 2/HTTP 契约、5 大扩展实战与测试规范）
 │   ├── INTEGRATION_GUIDE.md           # 系统集成文档（真机摄像头/雷达/底盘对接与联调验收）
 │   ├── REAL_HARDWARE_GUIDE.md         # Sim-to-Real 硬件选型 BOM 与动态避障指南
 │   ├── prototype.html                 # 单文件可交互 4 标签页 Web UI 产品原型
