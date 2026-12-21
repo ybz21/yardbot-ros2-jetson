@@ -8,9 +8,9 @@
 
 1. **Web HTTP 控制台（`src/yardbot_web`）**
    - **环境切换 & 传感器探测**：一键切换「仿真模式（Gazebo）」与「物理世界（真机）」，实时探测 2D 激光雷达（`/scan` 与 USB 串口）、前置 RGB 相机（`/dev/video*` 与图像流）、底盘里程计（`/odom` 与 CAN/串口）、IMU 及 Nav2 服务就绪状态，并实时显示 Jetson 内存/温度/负载。
-   - **1. 建图（SLAM）**：一键启停 `slam_toolbox` 建图、实时地图与 `/scan` 激光点云画布、虚拟方向键手动遥控（`/cmd_vel`）或自动巡航建图、一键保存 `.pgm/.yaml` 地图库。
-   - **2. 导航（划定路线 · 避障 · 打招呼）**：在地图画布上鼠标点击划定巡逻路线，调用 Nav2（AMCL + Costmap2D + NavFn A\* + DWB）实时绕过未建图障碍物，右侧同步显示前置相机人脸识别框、相似度与问候横幅。
-   - **3. 录入人脸（熟人库）**：支持上传照片或从机器人相机实时抓拍录入熟人姓名与自定义问候语，自动裁剪人脸并热更新至巡逻比对库。
+   - **1. 建图（SLAM）**：一键启停 `slam_toolbox` 建图、RViz2 风格实时地图与 `/scan` 激光射线画布、虚拟方向键 & `W/A/S/D` 键盘遥控；**仿真模式同屏显示 Gazebo 3D + RViz 2D + Camera，物理模式仅显示 RViz 2D + Camera**，每个视窗均支持「放大」与「新页独立全屏打开（`/#/view/{rviz|gazebo|camera}`）」。
+   - **2. 导航（多算法热切换 · 划定路线 · 避障 · 打招呼）**：在地图画布上鼠标点击划定巡逻路线，支持直接一键巡逻自动拉起 Nav2；内置 **全局规划（NavFn A\* / NavFn Dijkstra）+ 局部避障（DWB / Regulated Pure Pursuit 纯追踪）** 实时下拉切换，自动绕过未建图障碍物与动态小猫。
+   - **3. 录入人脸（深度学习 YuNet + SFace ONNX）**：内置 OpenCV **YuNet（5 点关键点检测）+ SFace（128 维深度特征余弦比对）** ONNX 离线模型（支持自动降级至 Haar/HOG），支持上传照片或机器人相机实时抓拍录入并热更新至巡逻库。
 
 2. **ROS 2 院子巡逻功能包（`src/courtyard_patrol_bot`）**
    - `courtyard_mapping.world` / `courtyard_patrol.world`：12m×10m 室外院子场景（围墙、房屋、南门柱、中央花坛、4 棵院树、2 处未建图障碍物、熟人与陌生人立牌）。
@@ -123,10 +123,10 @@ chmod +x start.sh
 | `/api/v1/sensors` | `GET` | 实时探测仿真/物理传感器（雷达、相机、底盘、IMU、Nav2） |
 | `/api/v1/mode` | `POST` | 切换 `{"mode": "sim"}` 或 `{"mode": "real"}` |
 | `/api/v1/mapping/start` / `/api/v1/mapping/save` | `POST` | 启动 SLAM 建图 / 保存地图为 `.pgm/.yaml` |
-| `/api/v1/nav/start` / `/api/v1/nav/patrol` / `/api/v1/nav/stop` | `POST` | 启动 Nav2 / 按划定路线巡逻避障 / 急停 |
-| `/api/v1/faces` / `/api/v1/faces/enroll` / `/api/v1/faces/{key}` | `GET/POST/DELETE` | 查询、上传或相机抓拍录入、删除熟人人脸（实时热更新） |
+| `/api/v1/nav/start` / `/api/v1/nav/algo` / `/api/v1/nav/patrol` / `/api/v1/nav/stop` | `POST` | 启动 Nav2 / 实时切换多导航算法（`A*`/`Dijkstra` + `DWB`/`RPP`）/ 按划定路线巡逻避障 / 急停 |
+| `/api/v1/faces` / `/api/v1/faces/enroll` / `/api/v1/faces/{key}` | `GET/POST/DELETE` | 查询底库与深度引擎状态（YuNet+SFace）、上传或抓拍录入、删除熟人人脸（实时热更新） |
 | `/api/v1/hardware/sniff` / `/api/v1/hardware/diff/*` / `/api/v1/hardware/ai_prompt` | `GET/POST` | 万能全总线探测 / 热插拔对比 / 一键生成 Vibe Coder AI 诊断包 |
-| `/api/v1/stream/camera` / `/api/v1/camera/snapshot.jpg` | `GET` | 前置相机实时人脸检测与打招呼标注画面 |
+| `/api/v1/gazebo/snapshot.jpg` / `/api/v1/camera/snapshot.jpg` / `/api/v1/stream/camera` | `GET` | Gazebo 3D 实时裁剪画面（仿真模式）与前置相机实时人脸识别标注画面 |
 
 ---
 
