@@ -17,12 +17,17 @@ import threading
 import time
 import urllib.parse
 from collections import deque
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Dict, List, Optional
+import urllib.request
+import urllib.error
 
 import cv2
 import numpy as np
 import yaml
 from PIL import Image as PILImage
+from fastapi import APIRouter, FastAPI, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+import uvicorn
 
 import rclpy
 from rclpy.action import ActionClient
@@ -37,7 +42,9 @@ from std_msgs.msg import String
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+FRONTEND_DIST_DIR = os.path.join(BASE_DIR, 'frontend', 'dist')
 STATIC_DIR = os.path.join(BASE_DIR, 'static')
+FRONTEND_DEV_URL = os.environ.get('YARDBOT_FRONTEND_DEV_URL', '').rstrip('/')
 WS_DIR = os.environ.get('YARDBOT_WS_DIR', '/home/jetson/ros2_slam_ws')
 HW_DIR = os.path.join(os.path.dirname(BASE_DIR), 'hardware_drivers')
 if not os.path.isdir(HW_DIR):
@@ -309,7 +316,7 @@ class FaceEngine:
                     'greeting': p.get('greeting', ''),
                     'file': p.get('file', ''),
                     'created_at': p.get('created_at', ''),
-                    'image_url': f"/api/faces/image/{urllib.parse.quote(p.get('file', ''))}",
+                    'image_url': f"/api/v1/faces/image/{urllib.parse.quote(p.get('file', ''))}",
                 }
                 for p in self.gallery
             ]
@@ -1141,7 +1148,7 @@ def list_saved_maps():
                 'height': h,
                 'resolution': float(meta.get('resolution', 0.05)),
                 'origin': meta.get('origin', [0.0, 0.0, 0.0]),
-                'png_url': f'/api/maps/{urllib.parse.quote(name)}.png',
+                'png_url': f'/api/v1/maps/{urllib.parse.quote(name)}.png',
             })
         except Exception:
             pass
@@ -1185,403 +1192,433 @@ ROS_BRIDGE = None
 PROC_CTRL = None
 
 
-class YardBotHTTPHandler(BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
-        pass  # keep console clean
+def _proxy_to_dev_frontend(full_path: str, request: Request) -> Response:
+    """Optional single-port reverse proxy to Vite dev server when YARDBOT_FRONTEND_DEV_URL is set."""
+    target = f"{FRONTEND_DEV_URL}/{full_path.lstrip('/')}"
+    if request.url.query:
+        target = f"{target}?{request.url.query}"
+    req = urllib.request.Request(target, method=request.method)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            ctype = resp.headers.get('Content-Type', 'application/octet-stream')
+            return Response(content=resp.read(), status_code=resp.status, media_type=ctype)
+    except urllib.error.HTTPError as he:
+        return Response(content=he.read(), status_code=he.code)
+    except Exception as exc:
+        return JSONResponse({'ok': False, 'error': f'前端开发代理连接失败 ({FRONTEND_DEV_URL}): {exc}'}, status_code=502)
 
-    def _send_json(self, obj, code=200):
-        data = json.dumps(obj, ensure_ascii=False).encode('utf-8')
-        self.send_response(code)
-        self.send_header('Content-Type', 'application/json; charset=utf-8')
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-cache')
-        self.end_headers()
-        self.wfile.write(data)
 
-    def _send_bytes(self, data: bytes, ctype: str, code=200):
-        self.send_response(code)
-        self.send_header('Content-Type', ctype)
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-cache')
-        self.end_headers()
-        self.wfile.write(data)
+def _serve_frontend_asset(rel_path: str) -> Response:
+    """Serve compiled React SPA from frontend/dist (single-port static hosting)."""
+    root = os.path.realpath(FRONTEND_DIST_DIR)
+    if not os.path.isdir(root):
+        return JSONResponse(
+            {'ok': False, 'error': '前端尚未构建，请运行 cd src/yardbot_web/frontend && npm run build'},
+            status_code=503,
+        )
+    clean = (rel_path or '').lstrip('/')
+    if not clean:
+        index_path = os.path.join(root, 'index.html')
+        if os.path.isfile(index_path):
+            return FileResponse(index_path, headers={'Cache-Control': 'no-cache'})
+        return JSONResponse({'ok': False, 'error': 'index.html not found'}, status_code=404)
 
-    def _read_json(self):
-        n = int(self.headers.get('Content-Length', '0'))
-        if n <= 0:
-            return {}
-        return json.loads(self.rfile.read(n).decode('utf-8'))
+    candidate = os.path.realpath(os.path.join(root, clean))
+    if not (candidate == root or candidate.startswith(root + os.sep)):
+        return JSONResponse({'ok': False, 'error': 'invalid static path'}, status_code=400)
+    if os.path.isfile(candidate):
+        cache_hdr = 'public, max-age=31536000, immutable' if clean.startswith('assets/') else 'no-cache'
+        return FileResponse(candidate, headers={'Cache-Control': cache_hdr})
 
-    def _safe_send_error(self, exc: Exception, code: int = 500):
+    # Hash router SPA fallback for root-like navigation; 404 for missing asset files
+    if '.' in os.path.basename(clean):
+        return JSONResponse({'ok': False, 'error': 'asset not found'}, status_code=404)
+    index_path = os.path.join(root, 'index.html')
+    if os.path.isfile(index_path):
+        return FileResponse(index_path, headers={'Cache-Control': 'no-cache'})
+    return JSONResponse({'ok': False, 'error': 'not found'}, status_code=404)
+
+
+app = FastAPI(
+    title='YardBot ROS 2 Console API',
+    description='单端口 ROS 2 院子自主建图、Nav2 避障巡逻、人脸识别打招呼与万能传感器探测后端（前端采用 /#/ Hash 路由，接口统一 /api/v1/*）',
+    version='2.0.0',
+)
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    return JSONResponse({'ok': False, 'error': str(exc)}, status_code=500)
+
+
+api_v1 = APIRouter(prefix='/api/v1', tags=['YardBot v1'])
+
+
+@api_v1.get('/health')
+def api_health():
+    return {'ok': True, 'service': 'yardbot-fastapi', 'api_version': 'v1'}
+
+
+@api_v1.get('/state')
+def api_state():
+    with ROS_BRIDGE.lock:
+        pose = dict(ROS_BRIDGE.robot_pose)
+        cats = list(ROS_BRIDGE.cats.values())
+        scan = list(ROS_BRIDGE.scan_points)
+        plan = list(ROS_BRIDGE.global_plan)
+        trail = list(ROS_BRIDGE.trail)
+        live_meta = ROS_BRIDGE.live_map_meta
+        map_stats = dict(ROS_BRIDGE.map_stats)
+        evts = list(ROS_BRIDGE.events)[:25]
+    return {
+        'mode': PROC_CTRL.mode,
+        'active_stack': PROC_CTRL.active_stack,
+        'active_map': PROC_CTRL.active_map,
+        'patrol_running': ROS_BRIDGE.patrol_running,
+        'patrol_status': ROS_BRIDGE.patrol_status,
+        'current_wp_idx': ROS_BRIDGE.current_wp_idx,
+        'greet_enabled': FACE_ENGINE.greet_enabled,
+        'match_threshold': FACE_ENGINE.threshold,
+        'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode),
+        'sys': get_jetson_sysinfo(),
+        'robot_pose': pose,
+        'cats': cats,
+        'scan_points': scan,
+        'global_plan': plan,
+        'trail': trail,
+        'live_map_meta': live_meta,
+        'map_stats': map_stats,
+        'events': evts,
+    }
+
+
+@api_v1.get('/sensors')
+def api_sensors():
+    return {'mode': PROC_CTRL.mode, 'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode)}
+
+
+@api_v1.post('/mode')
+def api_set_mode(body: Dict[str, Any]):
+    mode = body.get('mode', 'sim')
+    if mode not in ('sim', 'real'):
+        return JSONResponse({'ok': False, 'error': 'mode must be sim or real'}, status_code=400)
+    if mode != PROC_CTRL.mode:
+        PROC_CTRL.stop_all()
+        PROC_CTRL.mode = mode
+        ROS_BRIDGE.add_event({
+            'type': 'system', 'level': 'info',
+            'message': f'已切换运行模式：{"仿真模式 (Gazebo)" if mode == "sim" else "物理世界 (真机传感器)"}',
+            'time': time.strftime('%H:%M:%S'),
+        })
+    return {'ok': True, 'mode': PROC_CTRL.mode, 'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode)}
+
+
+@api_v1.post('/stack/stop')
+def api_stack_stop():
+    PROC_CTRL.stop_all()
+    return {'ok': True, 'message': '已停止所有任务栈'}
+
+
+# ---------------- Hardware Sniffer & Drivers ----------------
+@api_v1.get('/hardware/sniff')
+def api_hw_sniff():
+    data = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
+    data['running'] = PROC_CTRL.hw_status()
+    return data
+
+
+@api_v1.get('/hardware/ai_prompt')
+def api_hw_ai_prompt(goal: str = Query(default='')):
+    report = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
+    if hardware_sniffer and hasattr(hardware_sniffer, 'generate_ai_prompt'):
+        prompt = hardware_sniffer.generate_ai_prompt(report, load_hw_config(), user_goal=goal)
+    else:
+        prompt = json.dumps(report, ensure_ascii=False, indent=2)
+    return {'ok': True, 'prompt': prompt, 'summary': report.get('summary', {})}
+
+
+@api_v1.get('/hardware/config')
+def api_hw_get_config():
+    return {'ok': True, 'config': load_hw_config()}
+
+
+@api_v1.post('/hardware/config')
+def api_hw_set_config(body: Dict[str, Any]):
+    if body.get('target') in HW_TARGETS:
+        saved = update_hw_target_config(body['target'], body)
+    else:
+        saved = save_hw_config(body)
+    return {'ok': True, 'config': saved}
+
+
+@api_v1.get('/hardware/logs/{target:path}')
+def api_hw_logs(target: str, lines: int = Query(default=80)):
+    raw_target = urllib.parse.unquote(target).strip('/')
+    clean_name = os.path.basename(raw_target)
+    log_path = get_log_path(raw_target)
+    if not log_path:
+        return JSONResponse({'ok': False, 'target': clean_name, 'error': f'unsupported log target: {clean_name}', 'lines': []}, status_code=400)
+    return {'ok': True, 'target': clean_name, 'lines': read_tail_lines(log_path, max_lines=lines)}
+
+
+@api_v1.post('/hardware/start')
+def api_hw_start(body: Dict[str, Any]):
+    ok, msg = PROC_CTRL.start_hw(body.get('target', ''), body)
+    return {'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()}
+
+
+@api_v1.post('/hardware/stop')
+def api_hw_stop(body: Dict[str, Any]):
+    ok, msg = PROC_CTRL.stop_hw(body.get('target', ''))
+    return {'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()}
+
+
+@api_v1.post('/hardware/bringup_all')
+def api_hw_bringup_all(body: Dict[str, Any]):
+    ok, results, msg = PROC_CTRL.bringup_all_hw(body)
+    return {'ok': ok, 'message': msg, 'results': results, 'running': PROC_CTRL.hw_status()}
+
+
+@api_v1.post('/hardware/stop_all')
+def api_hw_stop_all():
+    ok, msg = PROC_CTRL.stop_all_hw()
+    return {'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()}
+
+
+@api_v1.post('/hardware/diff/baseline')
+def api_hw_diff_baseline():
+    global _SNIFF_BASELINE
+    snap = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
+    with _SNIFF_BASELINE_LOCK:
+        _SNIFF_BASELINE = snap
+    return {'ok': True, 'timestamp': snap.get('timestamp', ''), 'summary': snap.get('summary', {})}
+
+
+@api_v1.post('/hardware/diff/compare')
+def api_hw_diff_compare():
+    with _SNIFF_BASELINE_LOCK:
+        base = _SNIFF_BASELINE
+    if base is None:
+        return JSONResponse({'ok': False, 'error': '请先点击「① 插线前拍快照」再插入传感器对比'}, status_code=400)
+    after = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
+    diff = hardware_sniffer.diff_snapshots(base, after) if (hardware_sniffer and hasattr(hardware_sniffer, 'diff_snapshots')) else {'added': [], 'removed': [], 'summary': ''}
+    return {'ok': True, 'diff': diff, 'after': after}
+
+
+@api_v1.post('/hardware/auto_apply')
+def api_hw_auto_apply():
+    snap = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
+    rec = snap.get('recommended_config') or {}
+    to_save = {k: rec[k] for k in HW_TARGETS if isinstance(rec.get(k), dict)}
+    saved = save_hw_config(to_save) if to_save else load_hw_config()
+    reasons = rec.get('reasons') or []
+    msg = '已自动填入推荐配置：' + '；'.join(reasons) if reasons else '未检测到可自动填入的物理设备，请先插入传感器后重试'
+    return {'ok': bool(to_save), 'config': saved, 'recommended': rec, 'message': msg}
+
+
+# ---------------- Mapping & Maps ----------------
+@api_v1.post('/mapping/start')
+def api_mapping_start(body: Dict[str, Any]):
+    ok, msg = PROC_CTRL.start_mapping(auto_drive=bool(body.get('auto_drive', True)))
+    return {'ok': ok, 'message': msg}
+
+
+@api_v1.post('/mapping/save')
+def api_mapping_save(body: Dict[str, Any]):
+    ok, msg, saved_name = PROC_CTRL.save_map(body.get('name', 'courtyard_map'))
+    return {'ok': ok, 'message': msg, 'name': saved_name}
+
+
+@api_v1.post('/teleop')
+def api_teleop(body: Dict[str, Any]):
+    ROS_BRIDGE.send_teleop(body.get('vx', 0.0), body.get('wz', 0.0))
+    return {'ok': True}
+
+
+@api_v1.get('/maps')
+def api_list_maps():
+    return {'active_map': PROC_CTRL.active_map, 'maps': list_saved_maps()}
+
+
+@api_v1.get('/map/live.png')
+def api_live_map_png():
+    with ROS_BRIDGE.lock:
+        png = ROS_BRIDGE.live_map_png
+    if png:
+        return Response(content=png, media_type='image/png', headers={'Cache-Control': 'no-cache'})
+    return JSONResponse({'error': 'waiting for live /map'}, status_code=404)
+
+
+@api_v1.get('/maps/{map_name:path}.png')
+def api_saved_map_png(map_name: str):
+    raw_mname = urllib.parse.unquote(map_name)
+    mname = os.path.basename(raw_mname)
+    if not mname or mname in ('.', '..') or mname != raw_mname:
+        return JSONResponse({'ok': False, 'error': 'invalid map name'}, status_code=400)
+    png = render_map_png(mname)
+    if png:
+        return Response(content=png, media_type='image/png', headers={'Cache-Control': 'no-cache'})
+    return JSONResponse({'error': 'map not found'}, status_code=404)
+
+
+# ---------------- Navigation & Routes ----------------
+@api_v1.post('/nav/start')
+def api_nav_start(body: Dict[str, Any]):
+    mname = os.path.basename(str(body.get('map', PROC_CTRL.active_map)))
+    ok, msg = PROC_CTRL.start_navigation(mname)
+    return {'ok': ok, 'message': msg}
+
+
+@api_v1.post('/nav/patrol')
+def api_nav_patrol(body: Dict[str, Any]):
+    if 'greet_enabled' in body:
+        FACE_ENGINE.greet_enabled = bool(body['greet_enabled'])
+    if 'match_threshold' in body:
+        FACE_ENGINE.threshold = float(body['match_threshold'])
+    ok, msg = ROS_BRIDGE.start_patrol_thread(body.get('waypoints', []), loop_patrol=bool(body.get('loop', False)))
+    return {'ok': ok, 'message': msg}
+
+
+@api_v1.post('/nav/stop')
+def api_nav_stop():
+    ROS_BRIDGE.stop_patrol()
+    return {'ok': True, 'message': '已急停'}
+
+
+@api_v1.get('/routes')
+def api_get_routes():
+    if os.path.exists(ROUTES_FILE):
         try:
-            self._send_json({'ok': False, 'error': str(exc)}, code)
+            with open(ROUTES_FILE, 'r', encoding='utf-8') as f:
+                return json.load(f)
         except Exception:
             pass
+    return {'routes': []}
 
-    def do_HEAD(self):
+
+@api_v1.post('/routes/save')
+def api_save_routes(body: Dict[str, Any]):
+    with open(ROUTES_FILE, 'w', encoding='utf-8') as f:
+        json.dump({'routes': body.get('routes', [])}, f, ensure_ascii=False, indent=2)
+    return {'ok': True}
+
+
+# ---------------- Faces & Camera Stream ----------------
+@api_v1.get('/faces')
+def api_list_faces():
+    return {'faces': FACE_ENGINE.list_faces(), 'threshold': FACE_ENGINE.threshold, 'greet_enabled': FACE_ENGINE.greet_enabled}
+
+
+@api_v1.get('/faces/image/{filename:path}')
+def api_face_image(filename: str):
+    raw_fname = urllib.parse.unquote(filename)
+    fname = os.path.basename(raw_fname)
+    if not fname or fname in ('.', '..') or fname != raw_fname:
+        return JSONResponse({'ok': False, 'error': 'invalid face image path'}, status_code=400)
+    fpath = os.path.join(FACES_DIR, fname)
+    if os.path.exists(fpath):
+        return FileResponse(fpath, media_type='image/png', headers={'Cache-Control': 'no-cache'})
+    return JSONResponse({'error': 'not found'}, status_code=404)
+
+
+@api_v1.post('/faces/config')
+def api_faces_config(body: Dict[str, Any]):
+    if 'greet_enabled' in body:
+        FACE_ENGINE.greet_enabled = bool(body['greet_enabled'])
+    if 'match_threshold' in body:
+        FACE_ENGINE.threshold = float(body['match_threshold'])
+    return {'ok': True, 'greet_enabled': FACE_ENGINE.greet_enabled, 'threshold': FACE_ENGINE.threshold}
+
+
+@api_v1.post('/faces/enroll')
+def api_faces_enroll(body: Dict[str, Any]):
+    name = (body.get('name') or '').strip()
+    greeting = (body.get('greeting') or '').strip()
+    if not name:
+        return JSONResponse({'ok': False, 'error': '请输入姓名'}, status_code=400)
+    source = body.get('source', 'upload')
+    if source == 'camera':
+        with ROS_BRIDGE.lock:
+            bgr = None if ROS_BRIDGE.latest_raw_bgr is None else ROS_BRIDGE.latest_raw_bgr.copy()
+        if bgr is None:
+            return JSONResponse({'ok': False, 'error': '当前相机无画面，请先启动导航/相机流'}, status_code=400)
+    else:
+        b64 = body.get('image_base64', '')
+        if ',' in b64:
+            b64 = b64.split(',', 1)[1]
         try:
-            parsed = urllib.parse.urlparse(self.path)
-            ctype = 'application/json; charset=utf-8' if parsed.path.startswith('/api/') else 'text/html; charset=utf-8'
-            self.send_response(200)
-            self.send_header('Content-Type', ctype)
-            self.send_header('Content-Length', '0')
-            self.send_header('Cache-Control', 'no-cache')
-            self.end_headers()
-        except (BrokenPipeError, ConnectionResetError):
-            return
+            raw = base64.b64decode(b64)
+            arr = np.frombuffer(raw, dtype=np.uint8)
+            bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         except Exception as e:
-            self._safe_send_error(e, 500)
+            return JSONResponse({'ok': False, 'error': f'图片解码失败: {e}'}, status_code=400)
+        if bgr is None:
+            return JSONResponse({'ok': False, 'error': '无效图片格式'}, status_code=400)
 
-    def do_GET(self):
-        try:
-            return self._handle_get()
-        except (BrokenPipeError, ConnectionResetError):
-            return
-        except Exception as e:
-            self._safe_send_error(e, 500)
+    res = FACE_ENGINE.enroll(name, greeting, bgr)
+    ROS_BRIDGE.add_event({
+        'type': 'face', 'level': 'success',
+        'message': f'已录入熟人人脸【{name}】({"检测到人脸并自动裁剪" if res["face_detected"] else "已按原图入库"})',
+        'time': time.strftime('%H:%M:%S'),
+    })
+    return {'ok': True, 'enrolled': res, 'faces': FACE_ENGINE.list_faces()}
 
-    def _handle_get(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
 
-        # Static frontend
-        if path in ('/', '/index.html'):
-            return self._serve_static('index.html', 'text/html; charset=utf-8')
-        if path.startswith('/static/'):
-            raw_fname = urllib.parse.unquote(path[len('/static/'):])
-            fname = os.path.basename(raw_fname)
-            if not fname or fname != raw_fname:
-                return self._send_json({'ok': False, 'error': 'invalid static path'}, 400)
-            ctype = 'application/javascript; charset=utf-8' if fname.endswith('.js') else 'text/css; charset=utf-8'
-            return self._serve_static(fname, ctype)
+@api_v1.delete('/faces/{key:path}')
+def api_faces_delete(key: str):
+    raw_key = urllib.parse.unquote(key)
+    safe_key = os.path.basename(raw_key)
+    if not safe_key or safe_key in ('.', '..') or safe_key != raw_key:
+        return JSONResponse({'ok': False, 'error': 'invalid face key'}, status_code=400)
+    ok = FACE_ENGINE.delete(safe_key)
+    if ok:
+        ROS_BRIDGE.add_event({'type': 'face', 'level': 'info', 'message': f'已从熟人底库移除：{safe_key}', 'time': time.strftime('%H:%M:%S')})
+    return {'ok': ok, 'faces': FACE_ENGINE.list_faces()}
 
-        # APIs
-        if path == '/api/state':
+
+@api_v1.get('/camera/snapshot.jpg')
+def api_camera_snapshot():
+    with ROS_BRIDGE.lock:
+        jpg = ROS_BRIDGE.latest_ann_jpg
+    return Response(content=jpg or make_placeholder_jpeg(), media_type='image/jpeg', headers={'Cache-Control': 'no-cache'})
+
+
+@api_v1.get('/stream/camera')
+def api_camera_stream():
+    placeholder = make_placeholder_jpeg()
+
+    def frame_gen():
+        while True:
             with ROS_BRIDGE.lock:
-                pose = dict(ROS_BRIDGE.robot_pose)
-                cats = list(ROS_BRIDGE.cats.values())
-                scan = list(ROS_BRIDGE.scan_points)
-                plan = list(ROS_BRIDGE.global_plan)
-                trail = list(ROS_BRIDGE.trail)
-                live_meta = ROS_BRIDGE.live_map_meta
-                map_stats = dict(ROS_BRIDGE.map_stats)
-                evts = list(ROS_BRIDGE.events)[:25]
-            return self._send_json({
-                'mode': PROC_CTRL.mode,
-                'active_stack': PROC_CTRL.active_stack,
-                'active_map': PROC_CTRL.active_map,
-                'patrol_running': ROS_BRIDGE.patrol_running,
-                'patrol_status': ROS_BRIDGE.patrol_status,
-                'current_wp_idx': ROS_BRIDGE.current_wp_idx,
-                'greet_enabled': FACE_ENGINE.greet_enabled,
-                'match_threshold': FACE_ENGINE.threshold,
-                'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode),
-                'sys': get_jetson_sysinfo(),
-                'robot_pose': pose,
-                'cats': cats,
-                'scan_points': scan,
-                'global_plan': plan,
-                'trail': trail,
-                'live_map_meta': live_meta,
-                'map_stats': map_stats,
-                'events': evts,
-            })
+                jpg = ROS_BRIDGE.latest_ann_jpg or placeholder
+            yield b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + str(len(jpg)).encode() + b'\r\n\r\n' + jpg + b'\r\n'
+            time.sleep(0.16)
 
-        if path == '/api/sensors':
-            return self._send_json({'mode': PROC_CTRL.mode, 'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode)})
-
-        if path == '/api/hardware/sniff':
-            data = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
-            data['running'] = PROC_CTRL.hw_status()
-            return self._send_json(data)
-
-        if path == '/api/hardware/ai_prompt':
-            qs = urllib.parse.parse_qs(parsed.query)
-            goal = qs.get('goal', [''])[0]
-            report = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
-            if hardware_sniffer and hasattr(hardware_sniffer, 'generate_ai_prompt'):
-                prompt = hardware_sniffer.generate_ai_prompt(report, load_hw_config(), user_goal=goal)
-            else:
-                prompt = json.dumps(report, ensure_ascii=False, indent=2)
-            return self._send_json({'ok': True, 'prompt': prompt, 'summary': report.get('summary', {})})
-
-        if path == '/api/hardware/config':
-            return self._send_json({'ok': True, 'config': load_hw_config()})
-
-        if path.startswith('/api/hardware/logs/'):
-            raw_target = urllib.parse.unquote(path[len('/api/hardware/logs/'):]).strip('/')
-            target = os.path.basename(raw_target)
-            log_path = get_log_path(raw_target)
-            if not log_path:
-                return self._send_json({'ok': False, 'target': target, 'error': f'unsupported log target: {target}', 'lines': []}, 400)
-            qs = urllib.parse.parse_qs(parsed.query)
-            try:
-                max_lines = int(qs.get('lines', ['80'])[0])
-            except (TypeError, ValueError):
-                max_lines = 80
-            lines = read_tail_lines(log_path, max_lines=max_lines)
-            return self._send_json({'ok': True, 'target': target, 'lines': lines})
-
-        if path == '/api/maps':
-            return self._send_json({'active_map': PROC_CTRL.active_map, 'maps': list_saved_maps()})
-
-        if path == '/api/map/live.png':
-            with ROS_BRIDGE.lock:
-                png = ROS_BRIDGE.live_map_png
-            if png:
-                return self._send_bytes(png, 'image/png')
-            return self._send_json({'error': 'waiting for live /map'}, 404)
-
-        if path.startswith('/api/maps/') and path.endswith('.png'):
-            raw_mname = urllib.parse.unquote(path[len('/api/maps/'):-4])
-            mname = os.path.basename(raw_mname)
-            if not mname or mname in ('.', '..') or mname != raw_mname:
-                return self._send_json({'ok': False, 'error': 'invalid map name'}, 400)
-            png = render_map_png(mname)
-            if png:
-                return self._send_bytes(png, 'image/png')
-            return self._send_json({'error': 'map not found'}, 404)
-
-        if path == '/api/faces':
-            return self._send_json({'faces': FACE_ENGINE.list_faces(), 'threshold': FACE_ENGINE.threshold, 'greet_enabled': FACE_ENGINE.greet_enabled})
-
-        if path.startswith('/api/faces/image/'):
-            raw_fname = urllib.parse.unquote(path[len('/api/faces/image/'):])
-            fname = os.path.basename(raw_fname)
-            if not fname or fname in ('.', '..') or fname != raw_fname:
-                return self._send_json({'ok': False, 'error': 'invalid face image path'}, 400)
-            fpath = os.path.join(FACES_DIR, fname)
-            if os.path.exists(fpath):
-                with open(fpath, 'rb') as f:
-                    return self._send_bytes(f.read(), 'image/png')
-            return self._send_json({'error': 'not found'}, 404)
-
-        if path == '/api/routes':
-            if os.path.exists(ROUTES_FILE):
-                try:
-                    with open(ROUTES_FILE, 'r', encoding='utf-8') as f:
-                        return self._send_json(json.load(f))
-                except Exception:
-                    pass
-            return self._send_json({'routes': []})
-
-        if path == '/api/camera/snapshot.jpg':
-            with ROS_BRIDGE.lock:
-                jpg = ROS_BRIDGE.latest_ann_jpg
-            return self._send_bytes(jpg or make_placeholder_jpeg(), 'image/jpeg')
-
-        if path == '/api/stream/camera':
-            self.send_response(200)
-            self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
-            self.send_header('Cache-Control', 'no-cache')
-            self.end_headers()
-            placeholder = make_placeholder_jpeg()
-            try:
-                while True:
-                    with ROS_BRIDGE.lock:
-                        jpg = ROS_BRIDGE.latest_ann_jpg or placeholder
-                    self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + str(len(jpg)).encode() + b'\r\n\r\n' + jpg + b'\r\n')
-                    self.wfile.flush()
-                    time.sleep(0.16)
-            except Exception:
-                return
-
-        self._send_json({'error': 'not found'}, 404)
-
-    def do_POST(self):
-        try:
-            return self._handle_post()
-        except (BrokenPipeError, ConnectionResetError):
-            return
-        except Exception as e:
-            self._safe_send_error(e, 500)
-
-    def _handle_post(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
-        try:
-            body = self._read_json()
-        except Exception as e:
-            return self._send_json({'ok': False, 'error': f'JSON parse error: {e}'}, 400)
-        if not isinstance(body, dict):
-            return self._send_json({'ok': False, 'error': 'JSON body must be an object'}, 400)
-
-        if path == '/api/mode':
-            mode = body.get('mode', 'sim')
-            if mode not in ('sim', 'real'):
-                return self._send_json({'ok': False, 'error': 'mode must be sim or real'}, 400)
-            if mode != PROC_CTRL.mode:
-                PROC_CTRL.stop_all()
-                PROC_CTRL.mode = mode
-                ROS_BRIDGE.add_event({'type': 'system', 'level': 'info', 'message': f'已切换运行模式：{"仿真模式 (Gazebo)" if mode == "sim" else "物理世界 (真机传感器)"}', 'time': time.strftime('%H:%M:%S')})
-            return self._send_json({'ok': True, 'mode': PROC_CTRL.mode, 'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode)})
-
-        if path == '/api/stack/stop':
-            PROC_CTRL.stop_all()
-            return self._send_json({'ok': True, 'message': '已停止所有任务栈'})
-
-        if path == '/api/hardware/config':
-            if body.get('target') in HW_TARGETS:
-                saved = update_hw_target_config(body['target'], body)
-            else:
-                saved = save_hw_config(body)
-            return self._send_json({'ok': True, 'config': saved})
-
-        if path == '/api/hardware/start':
-            ok, msg = PROC_CTRL.start_hw(body.get('target', ''), body)
-            return self._send_json({'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()})
-
-        if path == '/api/hardware/stop':
-            ok, msg = PROC_CTRL.stop_hw(body.get('target', ''))
-            return self._send_json({'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()})
-
-        if path == '/api/hardware/bringup_all':
-            ok, results, msg = PROC_CTRL.bringup_all_hw(body)
-            return self._send_json({'ok': ok, 'message': msg, 'results': results, 'running': PROC_CTRL.hw_status()})
-
-        if path == '/api/hardware/stop_all':
-            ok, msg = PROC_CTRL.stop_all_hw()
-            return self._send_json({'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()})
-
-        if path == '/api/hardware/diff/baseline':
-            global _SNIFF_BASELINE
-            snap = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
-            with _SNIFF_BASELINE_LOCK:
-                _SNIFF_BASELINE = snap
-            return self._send_json({'ok': True, 'timestamp': snap.get('timestamp', ''), 'summary': snap.get('summary', {})})
-
-        if path == '/api/hardware/diff/compare':
-            with _SNIFF_BASELINE_LOCK:
-                base = _SNIFF_BASELINE
-            if base is None:
-                return self._send_json({'ok': False, 'error': '请先点击「① 插线前拍快照」再插入传感器对比'}, 400)
-            after = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
-            diff = hardware_sniffer.diff_snapshots(base, after) if (hardware_sniffer and hasattr(hardware_sniffer, 'diff_snapshots')) else {'added': [], 'removed': [], 'summary': ''}
-            return self._send_json({'ok': True, 'diff': diff, 'after': after})
-
-        if path == '/api/hardware/auto_apply':
-            snap = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
-            rec = snap.get('recommended_config') or {}
-            to_save = {}
-            for k in HW_TARGETS:
-                if isinstance(rec.get(k), dict):
-                    to_save[k] = rec[k]
-            saved = save_hw_config(to_save) if to_save else load_hw_config()
-            reasons = rec.get('reasons') or []
-            msg = '已自动填入推荐配置：' + '；'.join(reasons) if reasons else '未检测到可自动填入的物理设备，请先插入传感器后重试'
-            return self._send_json({'ok': bool(to_save), 'config': saved, 'recommended': rec, 'message': msg})
-
-        if path == '/api/mapping/start':
-            ok, msg = PROC_CTRL.start_mapping(auto_drive=bool(body.get('auto_drive', True)))
-            return self._send_json({'ok': ok, 'message': msg})
-
-        if path == '/api/mapping/save':
-            ok, msg, saved_name = PROC_CTRL.save_map(body.get('name', 'courtyard_map'))
-            return self._send_json({'ok': ok, 'message': msg, 'name': saved_name})
-
-        if path == '/api/teleop':
-            ROS_BRIDGE.send_teleop(body.get('vx', 0.0), body.get('wz', 0.0))
-            return self._send_json({'ok': True})
-
-        if path == '/api/nav/start':
-            mname = os.path.basename(str(body.get('map', PROC_CTRL.active_map)))
-            ok, msg = PROC_CTRL.start_navigation(mname)
-            return self._send_json({'ok': ok, 'message': msg})
-
-        if path == '/api/nav/patrol':
-            if 'greet_enabled' in body:
-                FACE_ENGINE.greet_enabled = bool(body['greet_enabled'])
-            if 'match_threshold' in body:
-                FACE_ENGINE.threshold = float(body['match_threshold'])
-            ok, msg = ROS_BRIDGE.start_patrol_thread(body.get('waypoints', []), loop_patrol=bool(body.get('loop', False)))
-            return self._send_json({'ok': ok, 'message': msg})
-
-        if path == '/api/nav/stop':
-            ROS_BRIDGE.stop_patrol()
-            return self._send_json({'ok': True, 'message': '已急停'})
-
-        if path == '/api/routes/save':
-            with open(ROUTES_FILE, 'w', encoding='utf-8') as f:
-                json.dump({'routes': body.get('routes', [])}, f, ensure_ascii=False, indent=2)
-            return self._send_json({'ok': True})
-
-        if path == '/api/faces/config':
-            if 'greet_enabled' in body:
-                FACE_ENGINE.greet_enabled = bool(body['greet_enabled'])
-            if 'match_threshold' in body:
-                FACE_ENGINE.threshold = float(body['match_threshold'])
-            return self._send_json({'ok': True, 'greet_enabled': FACE_ENGINE.greet_enabled, 'threshold': FACE_ENGINE.threshold})
-
-        if path == '/api/faces/enroll':
-            name = (body.get('name') or '').strip()
-            greeting = (body.get('greeting') or '').strip()
-            if not name:
-                return self._send_json({'ok': False, 'error': '请输入姓名'}, 400)
-            source = body.get('source', 'upload')
-            if source == 'camera':
-                with ROS_BRIDGE.lock:
-                    bgr = None if ROS_BRIDGE.latest_raw_bgr is None else ROS_BRIDGE.latest_raw_bgr.copy()
-                if bgr is None:
-                    return self._send_json({'ok': False, 'error': '当前相机无画面，请先启动导航/相机流'}, 400)
-            else:
-                b64 = body.get('image_base64', '')
-                if ',' in b64:
-                    b64 = b64.split(',', 1)[1]
-                try:
-                    raw = base64.b64decode(b64)
-                    arr = np.frombuffer(raw, dtype=np.uint8)
-                    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-                except Exception as e:
-                    return self._send_json({'ok': False, 'error': f'图片解码失败: {e}'}, 400)
-                if bgr is None:
-                    return self._send_json({'ok': False, 'error': '无效图片格式'}, 400)
-
-            res = FACE_ENGINE.enroll(name, greeting, bgr)
-            ROS_BRIDGE.add_event({
-                'type': 'face', 'level': 'success',
-                'message': f'已录入熟人人脸【{name}】({"检测到人脸并自动裁剪" if res["face_detected"] else "已按原图入库"})',
-                'time': time.strftime('%H:%M:%S'),
-            })
-            return self._send_json({'ok': True, 'enrolled': res, 'faces': FACE_ENGINE.list_faces()})
-
-        self._send_json({'error': 'not found'}, 404)
-
-    def do_DELETE(self):
-        try:
-            return self._handle_delete()
-        except (BrokenPipeError, ConnectionResetError):
-            return
-        except Exception as e:
-            self._safe_send_error(e, 500)
-
-    def _handle_delete(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
-        if path.startswith('/api/faces/'):
-            raw_key = urllib.parse.unquote(path[len('/api/faces/'):])
-            key = os.path.basename(raw_key)
-            if not key or key in ('.', '..') or key != raw_key:
-                return self._send_json({'ok': False, 'error': 'invalid face key'}, 400)
-            ok = FACE_ENGINE.delete(key)
-            if ok:
-                ROS_BRIDGE.add_event({'type': 'face', 'level': 'info', 'message': f'已从熟人底库移除：{key}', 'time': time.strftime('%H:%M:%S')})
-            return self._send_json({'ok': ok, 'faces': FACE_ENGINE.list_faces()})
-        self._send_json({'error': 'not found'}, 404)
-
-    def _serve_static(self, fname: str, ctype: str):
-        safe_name = os.path.basename(fname)
-        if not safe_name or safe_name in ('.', '..'):
-            return self._send_json({'ok': False, 'error': 'invalid static file'}, 400)
-        fpath = os.path.join(STATIC_DIR, safe_name)
-        if not os.path.exists(fpath):
-            return self._send_json({'error': 'file not found'}, 404)
-        with open(fpath, 'rb') as f:
-            self._send_bytes(f.read(), ctype)
+    return StreamingResponse(
+        frame_gen(),
+        media_type='multipart/x-mixed-replace; boundary=frame',
+        headers={'Cache-Control': 'no-cache'},
+    )
 
 
-class YardBotHTTPServer(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
+app.include_router(api_v1)
+
+
+# ---------------- Single-Port Frontend Proxy / Static SPA ----------------
+@app.api_route('/', methods=['GET', 'HEAD'], include_in_schema=False)
+def serve_root(request: Request):
+    if FRONTEND_DEV_URL:
+        return _proxy_to_dev_frontend('', request)
+    return _serve_frontend_asset('')
+
+
+@app.api_route('/{full_path:path}', methods=['GET', 'HEAD'], include_in_schema=False)
+def serve_frontend_catchall(full_path: str, request: Request):
+    if full_path.startswith('api/'):
+        return JSONResponse({'ok': False, 'error': 'API endpoint not found'}, status_code=404)
+    if FRONTEND_DEV_URL:
+        return _proxy_to_dev_frontend(full_path, request)
+    return _serve_frontend_asset(full_path)
 
 
 def main():
@@ -1595,10 +1632,11 @@ def main():
     spin_thread.start()
 
     port = int(os.environ.get('YARDBOT_PORT', '8080'))
-    httpd = YardBotHTTPServer(('0.0.0.0', port), YardBotHTTPHandler)
-    print(f'[YardBot Console] HTTP server listening on http://0.0.0.0:{port}', flush=True)
+    print(f'[YardBot Console] FastAPI listening on http://0.0.0.0:{port} (API: /api/v1/*, Docs: /docs, UI: /#/)', flush=True)
 
-    def shutdown_handler(sig, frame):
+    try:
+        uvicorn.run(app, host='0.0.0.0', port=port, log_level='warning')
+    finally:
         PROC_CTRL.stop_all(include_hw=True)
         if PROC_CTRL.xvfb_proc is not None and PROC_CTRL.xvfb_proc.poll() is None:
             try:
@@ -1606,15 +1644,6 @@ def main():
                 PROC_CTRL.xvfb_proc.wait(timeout=1.0)
             except Exception:
                 pass
-        threading.Thread(target=httpd.shutdown, daemon=True).start()
-
-    signal.signal(signal.SIGINT, shutdown_handler)
-    signal.signal(signal.SIGTERM, shutdown_handler)
-
-    try:
-        httpd.serve_forever()
-    finally:
-        PROC_CTRL.stop_all(include_hw=True)
         ROS_BRIDGE.destroy_node()
         rclpy.shutdown()
 

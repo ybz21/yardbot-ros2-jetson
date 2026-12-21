@@ -56,9 +56,10 @@ yardbot-ros2-jetson/
 │   │   ├── urdf/                      # yard_bot.urdf (LiDAR + RGB Camera + DiffDrive)
 │   │   └── worlds/                    # courtyard_mapping.world, courtyard_patrol.world
 │   ├── lidar_slam_sim/                # ROS 2 室内四房间 SLAM 仿真功能包
-│   ├── yardbot_web/                   # Web HTTP 控制系统 (Python3 + ROS 2 桥接 + SPA 前端)
-│   │   ├── server.py
-│   │   └── static/                    # index.html, style.css, app.js
+│   ├── yardbot_web/                   # 单端口 Web 控制系统 (FastAPI 后端 /api/v1/* + React/Vite 前端 /#/)
+│   │   ├── server.py                  # FastAPI + Uvicorn + ROS 2 桥接 + 单端口前端静态托管/开发代理
+│   │   ├── requirements.txt           # fastapi / uvicorn 依赖清单
+│   │   └── frontend/                  # React 18 + Vite 源码 (src/pages/*) 与预编译静态产物 (dist/)
 │   ├── hardware_drivers/              # 真实硬件接入三件套与设备嗅探器
 │   │   ├── hardware_sniffer.py        # 自动嗅探 USB 摄像头 / 雷达串口 / CAN与UART 底盘
 │   │   ├── camera_driver.py           # 1. 真实摄像头驱动 (/dev/video* -> /camera/image_raw)
@@ -112,16 +113,20 @@ chmod +x start.sh
 
 > 若使用 ROS 2 Foxy，强烈建议额外安装 `sudo apt-get install -y ros-foxy-rmw-cyclonedds-cpp`，`start.sh` 会自动启用 CycloneDDS 避免 FastDDS 共享内存锁问题。
 
-### 核心 HTTP API
+### 核心 HTTP API（FastAPI · 统一 `/api/v1/*` · 交互文档 `/docs`）
+前端单端口由后端托管，统一使用 `/#/` Hash 路由（`/#/mapping`、`/#/navigation`、`/#/faces`、`/#/hardware`）：
+
 | 接口 | 方法 | 说明 |
 | :--- | :---: | :--- |
-| `/api/state` | `GET` | 获取模式、任务栈、传感器、机器人位姿、`/scan`、`/plan` 与事件流 |
-| `/api/sensors` | `GET` | 实时探测仿真/物理传感器（雷达、相机、底盘、IMU、Nav2） |
-| `/api/mode` | `POST` | 切换 `{"mode": "sim"}` 或 `{"mode": "real"}` |
-| `/api/mapping/start` / `/api/mapping/save` | `POST` | 启动 SLAM 建图 / 保存地图为 `.pgm/.yaml` |
-| `/api/nav/start` / `/api/nav/patrol` / `/api/nav/stop` | `POST` | 启动 Nav2 / 按划定路线巡逻避障 / 急停 |
-| `/api/faces` / `/api/faces/enroll` / `/api/faces/<key>` | `GET/POST/DELETE` | 查询、上传或相机抓拍录入、删除熟人人脸（实时热更新） |
-| `/api/stream/camera` / `/api/camera/snapshot.jpg` | `GET` | 前置相机实时人脸检测与打招呼标注画面 |
+| `/api/v1/health` / `/docs` | `GET` | 服务健康检查 / FastAPI Swagger 交互文档 |
+| `/api/v1/state` | `GET` | 获取模式、任务栈、传感器、机器人位姿、`/scan`、`/plan` 与事件流 |
+| `/api/v1/sensors` | `GET` | 实时探测仿真/物理传感器（雷达、相机、底盘、IMU、Nav2） |
+| `/api/v1/mode` | `POST` | 切换 `{"mode": "sim"}` 或 `{"mode": "real"}` |
+| `/api/v1/mapping/start` / `/api/v1/mapping/save` | `POST` | 启动 SLAM 建图 / 保存地图为 `.pgm/.yaml` |
+| `/api/v1/nav/start` / `/api/v1/nav/patrol` / `/api/v1/nav/stop` | `POST` | 启动 Nav2 / 按划定路线巡逻避障 / 急停 |
+| `/api/v1/faces` / `/api/v1/faces/enroll` / `/api/v1/faces/{key}` | `GET/POST/DELETE` | 查询、上传或相机抓拍录入、删除熟人人脸（实时热更新） |
+| `/api/v1/hardware/sniff` / `/api/v1/hardware/diff/*` / `/api/v1/hardware/ai_prompt` | `GET/POST` | 万能全总线探测 / 热插拔对比 / 一键生成 Vibe Coder AI 诊断包 |
+| `/api/v1/stream/camera` / `/api/v1/camera/snapshot.jpg` | `GET` | 前置相机实时人脸检测与打招呼标注画面 |
 
 ---
 

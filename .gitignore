@@ -17,3 +17,6 @@ log/
 .vscode/
 .idea/
 .worktrees/
+
+# Frontend dependencies (dist/ is kept in Git for zero-Node Jetson deployment)
+node_modules/

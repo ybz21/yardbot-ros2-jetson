@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# YardBot ROS 2 Jetson — One-Click Launcher (Web Console + ROS 2 SLAM / Nav2 / Face Greeter)
+# YardBot ROS 2 Jetson — One-Click Launcher (FastAPI + React Single-Port Console)
 # Usage:
-#   ./start.sh              # Build if needed & start YardBot Web Console on port 8080
+#   ./start.sh              # Build ROS 2 if needed & start FastAPI + React on port 8080
+#   ./start.sh --build-ui   # Rebuild React (Vite) frontend dist/ before starting
 #   PORT=9090 ./start.sh    # Start on custom port
 #   ./start.sh --stop       # Stop Web Console and all background ROS 2 / Gazebo processes
 set -e
@@ -22,13 +23,17 @@ if [ "${1:-}" = "--stop" ]; then
   exit 0
 fi
 
+if [ "${1:-}" = "--build-ui" ]; then
+  echo "[YardBot] Building React + Vite frontend..."
+  (cd "$REPO_DIR/src/yardbot_web/frontend" && npm install --no-audit --no-fund && npm run build)
+fi
+
 if [ ! -f /opt/ros/foxy/setup.bash ]; then
   echo "[ERROR] ROS 2 Foxy not found at /opt/ros/foxy/setup.bash"
   echo "Please install ROS 2 Foxy first (see README.md)."
   exit 1
 fi
 
-export PYTHONNOUSERSITE=1
 if dpkg -s ros-foxy-rmw-cyclonedds-cpp >/dev/null 2>&1; then
   export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
   echo "[YardBot] Using RMW: rmw_cyclonedds_cpp (CycloneDDS)"
@@ -49,15 +54,17 @@ fi
 source /opt/ros/foxy/setup.bash
 if [ ! -f "$WS_DIR/install/setup.bash" ]; then
   echo "[YardBot] Building ROS 2 workspace ($WS_DIR)..."
-  (cd "$WS_DIR" && colcon build --packages-select courtyard_patrol_bot lidar_slam_sim)
+  (cd "$WS_DIR" && PYTHONNOUSERSITE=1 colcon build --packages-select courtyard_patrol_bot lidar_slam_sim)
 fi
 source "$WS_DIR/install/setup.bash"
 
 LAN_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo "============================================================"
-echo "  YardBot Web Console Starting..."
-echo "  Local : http://127.0.0.1:${PORT}"
-[ -n "$LAN_IP" ] && echo "  LAN   : http://${LAN_IP}:${PORT}"
+echo "  YardBot Console (FastAPI + React · Single Port ${PORT})"
+echo "  Web UI   : http://127.0.0.1:${PORT}/#/"
+[ -n "$LAN_IP" ] && echo "  LAN UI   : http://${LAN_IP}:${PORT}/#/"
+echo "  API v1   : http://127.0.0.1:${PORT}/api/v1/health"
+echo "  Swagger  : http://127.0.0.1:${PORT}/docs"
 echo "  Press Ctrl+C to stop (or run: ./start.sh --stop)"
 echo "============================================================"
 
