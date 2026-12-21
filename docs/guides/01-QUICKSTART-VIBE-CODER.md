@@ -62,7 +62,7 @@
 > 我想在机器人上新增一个【填写传感器，如 维特智能 IMU / 超声波避障 / INA219 电池电量】，它的接口在诊断包里已探测到。请参照 `src/hardware_drivers/` 的写法新增一个鲁棒的驱动脚本，并把状态展示在 Web 控制台顶部。
 
 ### 模板 5：修改巡逻逻辑或网页界面
-> 请帮我修改 `src/yardbot_web/static/`（前端）和 `src/yardbot_web/server.py`（后端），实现【描述你想要的新功能，例如：每天晚上 8 点自动巡逻一圈 / 发现陌生人把截图发到钉钉群】，改完请运行 `python3 -m unittest discover -s tests -v` 确保前后端契约测试全部通过。
+> 请帮我修改 `src/yardbot_web/frontend/src/`（React 前端，`/#/` 路由）和 `src/yardbot_web/server.py`（FastAPI 后端，`/api/v1/*` 接口），实现【描述你想要的新功能，例如：每天晚上 8 点自动巡逻一圈 / 发现陌生人把截图发到钉钉群】，改完后执行 `cd src/yardbot_web/frontend && npm run build`，并运行 `python3 -m unittest discover -s tests -v` 确保前后端契约测试全部通过。
 
 ---
 

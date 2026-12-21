@@ -29,9 +29,10 @@ src/
 │   ├── lidar_driver.py                # 真机 2D 雷达 -> /scan
 │   └── chassis_driver.py              # 真机底盘 <- /cmd_vel -> /odom + TF + /hardware/chassis/status
 │
-├── yardbot_web/                       # [Web 控制台] 零外部依赖 SPA + ROS 2 桥接 HTTP 服务
-│   ├── server.py                      # ThreadingHTTPServer + YardBotBridge + FaceEngine + ProcessController
-│   └── static/                        # index.html / style.css / app.js
+├── yardbot_web/                       # [单端口 Web 控制台] FastAPI (/api/v1/*) + React/Vite (/#/)
+│   ├── server.py                      # FastAPI + Uvicorn + YardBotBridge + FaceEngine + ProcessController
+│   ├── requirements.txt               # fastapi / uvicorn 依赖清单
+│   └── frontend/                      # React 18 + Vite 源码 (src/pages/*) 与预编译静态产物 (dist/)
 │
 ├── lidar_slam_sim/                    # 室内四房间 SLAM 仿真参考包
 └── tools/jetson_monitor_hud.py        # Jetson Xavier NX 实时遥测监控 HUD (tegrastats)
@@ -71,27 +72,29 @@ src/
 
 ---
 
-## 3. Web 后端 HTTP API 完整契约（`src/yardbot_web/server.py`）
+## 3. Web 后端 FastAPI HTTP API 完整契约（`src/yardbot_web/server.py` · 统一 `/api/v1/*` · Swagger `/docs`）
+
+> 单端口（`:8080`）架构：后端统一 `/api/v1/*`，前端由后端托管并统一使用 `/#/` Hash 路由（`/#/mapping`、`/#/navigation`、`/#/faces`、`/#/hardware`）。开发态可设置 `YARDBOT_FRONTEND_DEV_URL=http://127.0.0.1:5173` 实现单端口代理 Vite 热更新。
 
 | 分类 | 接口 | 方法 | 请求体 / 返回说明 |
 | :--- | :--- | :---: | :--- |
-| **状态** | `/api/state` | `GET` | 聚合返回模式、任务栈、传感器、Jetson 遥测、位姿、`/scan`、`/plan`、猫咪坐标、`map_stats`、事件流 |
-| **模式** | `/api/mode` | `POST` | `{"mode": "sim" \| "real"}` — 切换仿真与物理世界并重置任务栈 |
-| **建图** | `/api/mapping/start` | `POST` | `{"auto_drive": true\|false}` — 启动 SLAM 建图并清空旧图状态 |
-| **建图** | `/api/mapping/save` | `POST` | `{"name": "courtyard_map"}` — 调用 `map_saver_cli` 落盘 `.pgm/.yaml` |
-| **建图** | `/api/map/live.png` | `GET` | 实时 `/map` PNG 渲染图（建图未出首帧前返回 404） |
-| **地图库** | `/api/maps` & `/api/maps/<name>.png` | `GET` | 获取已保存地图列表及预览 PNG |
-| **遥控** | `/api/teleop` | `POST` | `{"vx": 0.4, "wz": 0.0}` — 实时发布 `/cmd_vel` |
-| **导航** | `/api/nav/start` | `POST` | `{"map": "courtyard_map"}` — 启动 Nav2 导航栈 |
-| **导航** | `/api/nav/patrol` | `POST` | `{"waypoints": [{"x", "y", "yaw", "name", "pause"}], "greet_enabled": true, "match_threshold": 0.70, "loop": false}` |
-| **导航** | `/api/nav/stop` / `/api/stack/stop` | `POST` | 急停巡逻 / 停止全部任务栈 |
-| **路线** | `/api/routes` & `/api/routes/save` | `GET/POST` | 读取/持久化巡逻航点路线至 `~/ros2_slam_ws/saved_routes.json` |
-| **人脸** | `/api/faces` / `/api/faces/enroll` / `/api/faces/<key>` | `GET/POST/DELETE` | 查询底库、上传 Base64 或 `{"source":"camera"}` 抓拍录入（自动热更新）、删除 |
-| **相机流** | `/api/camera/snapshot.jpg` & `/api/stream/camera` | `GET` | 叠加人脸识别框与问候横幅的实时 JPEG 帧 / MJPEG 视频流 |
-| **硬件** | `/api/hardware/sniff` | `GET` | 嗅探 `cameras` / `lidars` / `chassis` 设备列表与三路驱动运行状态 |
-| **硬件** | `/api/hardware/config` | `GET/POST` | 读取/保存硬件端口与参数配置至 `~/ros2_slam_ws/hardware_config.json` |
-| **硬件** | `/api/hardware/start` / `stop` / `bringup_all` / `stop_all` | `POST` | 独立或一键启停 `camera` / `lidar` / `chassis` 真实硬件驱动 |
-| **日志** | `/api/hardware/logs/<target>` | `GET` | 查看 `camera` / `lidar` / `chassis` / `stack` 最新 80 行运行日志 |
+| **健康/文档** | `/api/v1/health` & `/docs` | `GET` | 服务健康检查 / FastAPI 自动生成 Swagger 交互文档 |
+| **状态** | `/api/v1/state` | `GET` | 聚合返回模式、任务栈、传感器、Jetson 遥测、位姿、`/scan`、`/plan`、猫咪坐标、`map_stats`、事件流 |
+| **模式** | `/api/v1/mode` | `POST` | `{"mode": "sim" \| "real"}` — 切换仿真与物理世界并重置任务栈 |
+| **建图** | `/api/v1/mapping/start` | `POST` | `{"auto_drive": true\|false}` — 启动 SLAM 建图并清空旧图状态 |
+| **建图** | `/api/v1/mapping/save` | `POST` | `{"name": "courtyard_map"}` — 调用 `map_saver_cli` 落盘 `.pgm/.yaml` |
+| **建图** | `/api/v1/map/live.png` | `GET` | 实时 `/map` PNG 渲染图（建图未出首帧前返回 404） |
+| **地图库** | `/api/v1/maps` & `/api/v1/maps/{name}.png` | `GET` | 获取已保存地图列表及预览 PNG |
+| **遥控** | `/api/v1/teleop` | `POST` | `{"vx": 0.4, "wz": 0.0}` — 实时发布 `/cmd_vel` |
+| **导航** | `/api/v1/nav/start` | `POST` | `{"map": "courtyard_map"}` — 启动 Nav2 导航栈 |
+| **导航** | `/api/v1/nav/patrol` | `POST` | `{"waypoints": [{"x", "y", "yaw", "name", "pause"}], "greet_enabled": true, "match_threshold": 0.70, "loop": false}` |
+| **导航** | `/api/v1/nav/stop` / `/api/v1/stack/stop` | `POST` | 急停巡逻 / 停止全部任务栈 |
+| **路线** | `/api/v1/routes` & `/api/v1/routes/save` | `GET/POST` | 读取/持久化巡逻航点路线至 `~/ros2_slam_ws/saved_routes.json` |
+| **人脸** | `/api/v1/faces` / `/api/v1/faces/enroll` / `/api/v1/faces/{key}` | `GET/POST/DELETE` | 查询底库、上传 Base64 或 `{"source":"camera"}` 抓拍录入（自动热更新）、删除 |
+| **相机流** | `/api/v1/camera/snapshot.jpg` & `/api/v1/stream/camera` | `GET` | 叠加人脸识别框与问候横幅的实时 JPEG 帧 / MJPEG 视频流 |
+| **万能探测** | `/api/v1/hardware/sniff` / `diff/baseline` / `diff/compare` / `auto_apply` / `ai_prompt` | `GET/POST` | 全总线嗅探 / 热插拔对比 / 智能推荐配置 / 生成 Vibe Coder AI 诊断包 |
+| **硬件控制** | `/api/v1/hardware/config` / `start` / `stop` / `bringup_all` / `stop_all` | `GET/POST` | 持久化配置并独立或一键启停 `camera` / `lidar` / `chassis` 真实硬件驱动 |
+| **日志** | `/api/v1/hardware/logs/{target}` | `GET` | 查看 `camera` / `lidar` / `chassis` / `stack` 最新 80 行运行日志 |
 
 ---
 
@@ -135,8 +138,8 @@ src/
 2. **IMU + 轮速融合**：安装 `ros-foxy-robot-localization`，配置 `ekf_node` 融合 `/odom` 与 `/imu/data`，由 EKF 统一发布更平滑的 `odom → base_footprint` TF（同时把底盘驱动的 TF 广播关闭避免冲突）。
 
 ### 4.5 扩展新的 Web 控制台功能页或业务接口
-- **后端**：在 `src/yardbot_web/server.py` 的 `YardBotHTTPHandler.do_GET / do_POST` 中添加新路由，通过 `ROS_BRIDGE` 访问任意 ROS 2 话题或 Action；
-- **前端**：在 `src/yardbot_web/static/index.html` 新增 `<button class="tab-btn">` 与 `<main class="tab-panel">`，在 `app.js` 中调用 `api('/api/your_endpoint', 'POST', ...)` 即可（零构建工具，改完刷新浏览器即生效）。
+- **后端**：在 `src/yardbot_web/server.py` 的 `api_v1 = APIRouter(prefix='/api/v1')` 下新增 `@api_v1.get / @api_v1.post` 路由（自动出现在 `/docs` Swagger 文档），通过 `ROS_BRIDGE` 访问任意 ROS 2 话题或 Action；
+- **前端**：在 `src/yardbot_web/frontend/src/pages/` 新增 React 页面组件并在 `App.jsx` 的 `TABS` 中注册 `/#/your_page` Hash 路由，使用 `apiRequest('/your_endpoint', 'POST', ...)` 调用后端，改完后运行 `cd src/yardbot_web/frontend && npm run build`（或 `./start.sh --build-ui`）生成静态产物即可单端口发布。
 
 ---
 
