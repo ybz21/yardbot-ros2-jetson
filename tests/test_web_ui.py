@@ -133,6 +133,50 @@ class TestReactFrontend(unittest.TestCase):
         ):
             self.assertIn(token, nav_jsx, f'{token} missing in NavigationPage.jsx')
 
+    def test_map_export_and_delete_in_mapping_page(self):
+        with open(os.path.join(SRC_DIR, 'pages', 'MappingPage.jsx'), 'r', encoding='utf-8') as f:
+            mapping_jsx = f.read()
+
+        for token in (
+            '/maps/${encodeURIComponent(m.name)}/export',
+            '下载 ZIP',
+            'download',
+            '/maps/${encodeURIComponent(name)}',
+            "'DELETE'",
+            '删除',
+        ):
+            self.assertIn(token, mapping_jsx, f'{token} missing in MappingPage.jsx')
+
+    def test_waypoint_list_and_snapshot_gallery_in_navigation_page(self):
+        with open(os.path.join(SRC_DIR, 'pages', 'NavigationPage.jsx'), 'r', encoding='utf-8') as f:
+            nav_jsx = f.read()
+
+        for token in (
+            'waypoint-list',
+            'handleRemoveWaypoint',
+            '抓拍留证相册',
+            '/events/snapshots',
+            "'DELETE'",
+            'lightboxSnap',
+            'snapshot-full-img',
+        ):
+            self.assertIn(token, nav_jsx, f'{token} missing in NavigationPage.jsx')
+
+    def test_hardware_verify_in_hardware_page(self):
+        with open(os.path.join(SRC_DIR, 'pages', 'HardwarePage.jsx'), 'r', encoding='utf-8') as f:
+            hw_jsx = f.read()
+
+        for token in (
+            '/hardware/verify',
+            '✅ 联调验收',
+            'ready_for_mapping',
+            'ready_for_navigation',
+            'action_hint',
+            '可建图',
+            '可导航',
+        ):
+            self.assertIn(token, hw_jsx, f'{token} missing in HardwarePage.jsx')
+
 
 if __name__ == '__main__':
     unittest.main()
