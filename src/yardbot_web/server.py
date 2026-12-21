@@ -39,6 +39,15 @@ from std_msgs.msg import String
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, 'static')
 WS_DIR = '/home/jetson/ros2_slam_ws'
+HW_DIR = os.path.join(os.path.dirname(BASE_DIR), 'hardware_drivers')
+if not os.path.isdir(HW_DIR):
+    HW_DIR = os.path.join(WS_DIR, 'hardware_drivers')
+if HW_DIR not in sys.path:
+    sys.path.insert(0, HW_DIR)
+try:
+    import hardware_sniffer
+except Exception:
+    hardware_sniffer = None
 MAPS_DIR = os.path.join(WS_DIR, 'maps')
 FACES_DIR = os.path.join(WS_DIR, 'known_faces')
 ROUTES_FILE = os.path.join(WS_DIR, 'saved_routes.json')
@@ -722,6 +731,7 @@ class ProcessController:
         self.active_stack = 'idle'    # 'idle' | 'mapping' | 'navigation'
         self.active_map = 'courtyard_map'
         self.procs = []
+        self.hw_procs = {}            # 'camera' | 'lidar' | 'chassis' -> Popen
         self.xvfb_proc = None
 
     def _ensure_xvfb(self):
@@ -837,6 +847,68 @@ class ProcessController:
             self.active_stack = 'navigation'
             self.bridge.add_event({'type': 'navigation', 'level': 'success', 'message': msg, 'time': time.strftime('%H:%M:%S')})
             return True, msg
+
+    def hw_status(self):
+        out = {}
+        for k in ('camera', 'lidar', 'chassis'):
+            p = self.hw_procs.get(k)
+            out[k] = (p is not None and p.poll() is None)
+        return out
+
+    def stop_hw(self, target: str):
+        p = self.hw_procs.pop(target, None)
+        if p and p.poll() is None:
+            try:
+                os.killpg(os.getpgid(p.pid), signal.SIGINT)
+                time.sleep(0.5)
+                if p.poll() is None:
+                    os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            except Exception:
+                pass
+        self.bridge.add_event({'type': 'hardware', 'level': 'info', 'message': f'已停止硬件驱动：{target}', 'time': time.strftime('%H:%M:%S')})
+        return True, f'已停止 {target} 驱动'
+
+    def start_hw(self, target: str, cfg: dict):
+        self.stop_hw(target)
+        env = os.environ.copy()
+        env['PYTHONNOUSERSITE'] = '1'
+        env['RMW_IMPLEMENTATION'] = 'rmw_cyclonedds_cpp'
+        if target == 'camera':
+            dev = cfg.get('device', '/dev/video0')
+            w = int(cfg.get('width', 640))
+            h = int(cfg.get('height', 480))
+            fps = int(cfg.get('fps', 15))
+            script = os.path.join(HW_DIR, 'camera_driver.py')
+            cmd = f'python3 {script} --ros-args -p device:={dev} -p width:={w} -p height:={h} -p fps:={fps}'
+            label = f'真实摄像头驱动 ({dev} {w}x{h}@{fps}fps)'
+        elif target == 'lidar':
+            brand = cfg.get('brand', 'rplidar')
+            port = cfg.get('port', '/dev/ttyUSB0')
+            baud = int(cfg.get('baudrate', 115200))
+            script = os.path.join(HW_DIR, 'lidar_driver.py')
+            cmd = f'python3 {script} --brand {brand} --port {port} --baudrate {baud}'
+            label = f'真实激光雷达驱动 ({brand} @ {port})'
+        elif target == 'chassis':
+            proto = cfg.get('protocol', 'uart')
+            port = cfg.get('port', '/dev/ttyTHS0')
+            baud = int(cfg.get('baudrate', 115200))
+            script = os.path.join(HW_DIR, 'chassis_driver.py')
+            cmd = f'python3 {script} --ros-args -p protocol:={proto} -p port:={port} -p baudrate:={baud}'
+            label = f'真实车身底盘驱动 ({proto} @ {port})'
+        else:
+            return False, f'未知硬件类型: {target}'
+
+        full_cmd = f'source /opt/ros/foxy/setup.bash && source {WS_DIR}/install/setup.bash && {cmd}'
+        p = subprocess.Popen(
+            ['bash', '-c', full_cmd],
+            env=env,
+            preexec_fn=os.setsid,
+            stdout=open(f'/tmp/yardbot_hw_{target}.log', 'w'),
+            stderr=subprocess.STDOUT,
+        )
+        self.hw_procs[target] = p
+        self.bridge.add_event({'type': 'hardware', 'level': 'success', 'message': f'已启动 {label}', 'time': time.strftime('%H:%M:%S')})
+        return True, f'已启动 {label}'
 
 
 def get_jetson_sysinfo():
@@ -1004,6 +1076,11 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
         if path == '/api/sensors':
             return self._send_json({'mode': PROC_CTRL.mode, 'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode)})
 
+        if path == '/api/hardware/sniff':
+            data = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
+            data['running'] = PROC_CTRL.hw_status()
+            return self._send_json(data)
+
         if path == '/api/maps':
             return self._send_json({'active_map': PROC_CTRL.active_map, 'maps': list_saved_maps()})
 
@@ -1083,6 +1160,14 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
         if path == '/api/stack/stop':
             PROC_CTRL.stop_all()
             return self._send_json({'ok': True, 'message': '已停止所有任务栈'})
+
+        if path == '/api/hardware/start':
+            ok, msg = PROC_CTRL.start_hw(body.get('target', ''), body)
+            return self._send_json({'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()})
+
+        if path == '/api/hardware/stop':
+            ok, msg = PROC_CTRL.stop_hw(body.get('target', ''))
+            return self._send_json({'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()})
 
         if path == '/api/mapping/start':
             ok, msg = PROC_CTRL.start_mapping(auto_drive=bool(body.get('auto_drive', True)))

@@ -38,6 +38,7 @@
     <button class="tab-btn active" data-tab="mapping" onclick="switchTab('mapping')">1. 建图（SLAM）</button>
     <button class="tab-btn" data-tab="navigation" onclick="switchTab('navigation')">2. 导航（划定路线 · 避障 · 打招呼）</button>
     <button class="tab-btn" data-tab="faces" onclick="switchTab('faces')">3. 录入人脸（熟人库）</button>
+    <button class="tab-btn" data-tab="hardware" onclick="switchTab('hardware')">4. 真实硬件接入（嗅探 · 实时相机）</button>
     <div class="stack-badge" id="stack-badge">当前状态：待机</div>
   </nav>
 
@@ -220,6 +221,98 @@
           <button class="btn-sm" onclick="refreshFaces()">刷新</button>
         </div>
         <div id="faces-gallery" class="faces-gallery">加载中...</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- TAB 4: REAL HARDWARE INTEGRATION & SNIFFING -->
+  <main id="tab-hardware" class="tab-panel">
+    <div class="panel" style="margin-bottom:14px;">
+      <div class="panel-hdr">
+        <span>真实硬件接入中心（预留 3 大标准驱动入口：摄像头 · 激光雷达 · 车身控制）</span>
+        <button class="btn btn-primary" onclick="sniffHardware()">一键嗅探全部硬件设备</button>
+      </div>
+      <p class="mono">插入 USB 摄像头、串口激光雷达或底盘串口/CAN 后点击「一键嗅探」，即可查看设备列表、启动对应 ROS 2 驱动，并直接切到顶部「物理世界 (真机)」执行建图与 Nav2 避障巡逻。</p>
+    </div>
+
+    <div class="grid-hw">
+      <!-- 1. Real Camera -->
+      <div class="panel">
+        <div class="panel-hdr">
+          <span>1. 真实摄像头接入（/camera/image_raw）</span>
+          <span class="hw-pill" id="hw-st-camera">未启动</span>
+        </div>
+        <div id="hw-list-cameras" class="hw-list">点击嗅探查看 /dev/video* 列表...</div>
+        <div class="form-row" style="margin:8px 0;">
+          <select id="hw-cam-dev"><option value="/dev/video0">/dev/video0</option></select>
+          <select id="hw-cam-res" style="max-width:120px;">
+            <option value="640x480">640×480</option>
+            <option value="1280x720">1280×720</option>
+          </select>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-success" onclick="startHw('camera')">启动摄像头驱动</button>
+          <button class="btn btn-outline" onclick="stopHw('camera')">停止</button>
+        </div>
+        <div style="margin-top:10px;">
+          <div class="mono" style="margin-bottom:4px;">实时摄像头画面（支持真机 / 仿真自动切换，含人脸识别框）</div>
+          <img id="hw-cam-view" class="cam-view" src="/api/camera/snapshot.jpg" alt="Live Camera Feed" />
+        </div>
+      </div>
+
+      <!-- 2. Real LiDAR -->
+      <div class="panel">
+        <div class="panel-hdr">
+          <span>2. 真实激光雷达接入（/scan）</span>
+          <span class="hw-pill" id="hw-st-lidar">未启动</span>
+        </div>
+        <div id="hw-list-lidars" class="hw-list">点击嗅探查看串口雷达列表...</div>
+        <div class="form-row" style="margin:8px 0;">
+          <select id="hw-lidar-port"><option value="/dev/ttyUSB0">/dev/ttyUSB0</option></select>
+          <select id="hw-lidar-brand" style="max-width:130px;">
+            <option value="rplidar">思岚 RPLIDAR</option>
+            <option value="ydlidar">YDLIDAR</option>
+            <option value="custom">自定义串口</option>
+          </select>
+        </div>
+        <div class="form-row" style="margin-bottom:8px;">
+          <select id="hw-lidar-baud">
+            <option value="115200">波特率 115200</option>
+            <option value="256000">波特率 256000 (A2M12/S2)</option>
+          </select>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-success" onclick="startHw('lidar')">启动雷达驱动</button>
+          <button class="btn btn-outline" onclick="stopHw('lidar')">停止</button>
+        </div>
+        <p class="mono" style="margin-top:10px;line-height:1.5;">驱动代码位置：<code>src/hardware_drivers/lidar_driver.py</code><br/>自动识别 CP210x / CH340 / FTDI 芯片，发布标准 <code>/scan</code>（frame: <code>laser_link</code>）。</p>
+      </div>
+
+      <!-- 3. Real Chassis Control -->
+      <div class="panel">
+        <div class="panel-hdr">
+          <span>3. 真实车身底盘控制（/cmd_vel ↔ /odom）</span>
+          <span class="hw-pill" id="hw-st-chassis">未启动</span>
+        </div>
+        <div id="hw-list-chassis" class="hw-list">点击嗅探查看 UART / CAN 接口列表...</div>
+        <div class="form-row" style="margin:8px 0;">
+          <select id="hw-chassis-port"><option value="/dev/ttyTHS0">/dev/ttyTHS0</option></select>
+          <select id="hw-chassis-proto" style="max-width:150px;">
+            <option value="uart">串口 UART 协议</option>
+            <option value="can">SocketCAN (can0)</option>
+            <option value="bench_mock">无下位机联调模式</option>
+          </select>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-success" onclick="startHw('chassis')">启动底盘驱动</button>
+          <button class="btn btn-outline" onclick="stopHw('chassis')">停止</button>
+        </div>
+        <div class="btn-row" style="margin-top:8px;">
+          <button class="btn btn-outline" onclick="teleopPulse(0.25, 0)">点动前进</button>
+          <button class="btn btn-outline" onclick="teleopPulse(0, 0.6)">点动左转</button>
+          <button class="btn btn-danger" onclick="teleop(0, 0)">急停</button>
+        </div>
+        <p class="mono" style="margin-top:10px;line-height:1.5;">驱动代码位置：<code>src/hardware_drivers/chassis_driver.py</code><br/>已预留 STM32/CAN 协议编码钩子 <code>encode_uart_frame()</code>，自动发布 <code>/odom</code> 与 TF。</p>
       </div>
     </div>
   </main>

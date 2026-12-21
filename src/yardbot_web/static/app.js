@@ -34,6 +34,9 @@ function switchTab(name) {
     refreshFaces();
     refreshEnrollSnap();
   }
+  if (name === 'hardware') {
+    sniffHardware();
+  }
   drawAllCanvases();
 }
 
@@ -256,6 +259,74 @@ async function deleteFace(key) {
   await api(`/api/faces/${key}`, 'DELETE');
   showToast('已从熟人库移除');
   refreshFaces();
+}
+
+// Hardware Sniffing & Real Driver Controls
+async function sniffHardware() {
+  const d = await api('/api/hardware/sniff');
+  const cams = d.cameras || [];
+  const lidars = d.lidars || [];
+  const chassis = d.chassis || [];
+  const run = d.running || {};
+
+  // Update running pills
+  for (const k of ['camera', 'lidar', 'chassis']) {
+    const el = document.getElementById('hw-st-' + k);
+    if (el) {
+      el.textContent = run[k] ? '运行中' : '未启动';
+      el.classList.toggle('on', !!run[k]);
+    }
+  }
+
+  // Render sniffed lists
+  document.getElementById('hw-list-cameras').innerHTML = cams.length
+    ? cams.map(c => `<div class="hw-item ${c.readable ? '' : 'warn'}"><b>${c.device}</b> — ${c.name}<br/><span class="mono">${c.status}</span></div>`).join('')
+    : '<div class="mono">未嗅探到 /dev/video* 物理摄像头（插入 USB 摄像头后重新嗅探）</div>';
+
+  document.getElementById('hw-list-lidars').innerHTML = lidars.length
+    ? lidars.map(l => `<div class="hw-item ${l.readable ? '' : 'warn'}"><b>${l.device}</b> — ${l.info}<br/><span class="mono">${l.status}</span></div>`).join('')
+    : '<div class="mono">未嗅探到 /dev/ttyUSB* 或 /dev/rplidar* 雷达串口</div>';
+
+  document.getElementById('hw-list-chassis').innerHTML = chassis.length
+    ? chassis.map(c => `<div class="hw-item ${c.readable ? '' : 'warn'}"><b>${c.device}</b> [${c.type}] — ${c.info}<br/><span class="mono">${c.status}</span></div>`).join('')
+    : '<div class="mono">未嗅探到 CAN / UART 底盘接口</div>';
+
+  // Populate selects
+  if (cams.length) {
+    document.getElementById('hw-cam-dev').innerHTML = cams.map(c => `<option value="${c.device}">${c.device} (${c.name})</option>`).join('');
+  }
+  if (lidars.length) {
+    document.getElementById('hw-lidar-port').innerHTML = lidars.map(l => `<option value="${l.device}">${l.device}</option>`).join('');
+  }
+  if (chassis.length) {
+    document.getElementById('hw-chassis-port').innerHTML = chassis.map(c => `<option value="${c.device}">${c.device} [${c.type}]</option>`).join('');
+  }
+  showToast(`硬件嗅探完成：摄像头 ${cams.length} · 雷达串口 ${lidars.length} · 底盘接口 ${chassis.length}`);
+}
+
+async function startHw(target) {
+  let payload = { target };
+  if (target === 'camera') {
+    const [w, h] = document.getElementById('hw-cam-res').value.split('x').map(Number);
+    payload.device = document.getElementById('hw-cam-dev').value;
+    payload.width = w; payload.height = h; payload.fps = 15;
+  } else if (target === 'lidar') {
+    payload.port = document.getElementById('hw-lidar-port').value;
+    payload.brand = document.getElementById('hw-lidar-brand').value;
+    payload.baudrate = Number(document.getElementById('hw-lidar-baud').value);
+  } else if (target === 'chassis') {
+    payload.port = document.getElementById('hw-chassis-port').value;
+    payload.protocol = document.getElementById('hw-chassis-proto').value;
+  }
+  const res = await api('/api/hardware/start', 'POST', payload);
+  showToast(res.message || '操作已发送');
+  sniffHardware();
+}
+
+async function stopHw(target) {
+  const res = await api('/api/hardware/stop', 'POST', { target });
+  showToast(res.message || '已停止');
+  sniffHardware();
 }
 
 // Coordinate conversion between world (x,y) and canvas (cx,cy)
@@ -557,6 +628,10 @@ if (!location.search.includes('once=1')) {
     const navTab = document.getElementById('tab-navigation');
     if (navTab && navTab.classList.contains('active')) {
       document.getElementById('nav-cam-stream').src = `/api/camera/snapshot.jpg?t=${Date.now()}`;
+    }
+    const hwTab = document.getElementById('tab-hardware');
+    if (hwTab && hwTab.classList.contains('active')) {
+      document.getElementById('hw-cam-view').src = `/api/camera/snapshot.jpg?t=${Date.now()}`;
     }
   }, 400);
 }

@@ -77,6 +77,22 @@ body {
 .tab-panel.active { display: block; }
 .grid-main { display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; }
 .grid-faces { display: grid; grid-template-columns: 440px 1fr; gap: 16px; }
+.grid-hw { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.hw-list {
+  background: #0c1320; border: 1px solid #22334c; border-radius: 7px;
+  padding: 8px; max-height: 150px; overflow-y: auto; font-size: 12px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.hw-item {
+  background: #141f32; border-left: 3px solid #3fb950; border-radius: 5px;
+  padding: 6px 8px; line-height: 1.4;
+}
+.hw-item.warn { border-left-color: #d29922; }
+.hw-pill {
+  font-size: 11px; padding: 2px 8px; border-radius: 10px;
+  background: #1c283d; color: #8b9bb4; font-weight: 700;
+}
+.hw-pill.on { background: #1d4d2c; color: #56d364; }
 .side-col { display: flex; flex-direction: column; gap: 12px; }
 .panel {
   background: #131c2c; border: 1px solid #24344d; border-radius: 10px; padding: 14px;

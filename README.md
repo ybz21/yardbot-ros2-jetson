@@ -59,6 +59,11 @@ yardbot-ros2-jetson/
 │   ├── yardbot_web/                   # Web HTTP 控制系统 (Python3 + ROS 2 桥接 + SPA 前端)
 │   │   ├── server.py
 │   │   └── static/                    # index.html, style.css, app.js
+│   ├── hardware_drivers/              # 真实硬件接入三件套与设备嗅探器
+│   │   ├── hardware_sniffer.py        # 自动嗅探 USB 摄像头 / 雷达串口 / CAN与UART 底盘
+│   │   ├── camera_driver.py           # 1. 真实摄像头驱动 (/dev/video* -> /camera/image_raw)
+│   │   ├── lidar_driver.py            # 2. 真实 2D 激光雷达驱动 (RPLIDAR/YDLIDAR -> /scan)
+│   │   └── chassis_driver.py          # 3. 真实车身底盘驱动 (/cmd_vel <-> /odom + TF)
 │   └── tools/
 │       └── jetson_monitor_hud.py      # Jetson Xavier NX 实时资源监控 HUD
 ├── maps/                              # 已建好的标准先验地图 (.pgm / .yaml / .png)
