@@ -1,4 +1,5 @@
 # Large video recordings & raw logs (kept locally, excluded from Git)
+local_recordings/
 *.mp4
 *.jsonl
 *.log
