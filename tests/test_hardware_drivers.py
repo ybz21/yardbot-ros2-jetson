@@ -636,6 +636,19 @@ class TestUniversalSnifferExtensions(unittest.TestCase):
         self.assertIn('src/hardware_drivers/lidar_driver.py', prompt)
         self.assertIn('python3 -m unittest discover -s tests -v', prompt)
 
+    def test_multi_brand_lidar_commands(self):
+        for brand, expected_pkg in (
+            ('rplidar', 'rplidar_ros'),
+            ('lds01', 'hls_lfcd_lds_driver'),
+            ('hokuyo', 'urg_node'),
+            ('ldlidar', 'ldlidar_stl_ros2'),
+            ('ydlidar', 'ydlidar_ros2_driver'),
+        ):
+            self.assertEqual(lidar_driver.BRAND_PACKAGES[brand], expected_pkg)
+            cmd = lidar_driver.build_lidar_command(brand, '/dev/ttyUSB0', 230400, 'laser_link')
+            self.assertIn(expected_pkg, cmd)
+            self.assertIn('frame_id:=laser_link' if brand != 'hokuyo' else 'laser_frame_id:=laser_link', cmd)
+
 
 if __name__ == '__main__':
     unittest.main()

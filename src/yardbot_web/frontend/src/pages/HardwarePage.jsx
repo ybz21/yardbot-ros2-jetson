@@ -317,16 +317,32 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
             <select value={lidarPort} onChange={(e) => setLidarPort(e.target.value)}>
               {lidarOptions.map((d) => <option key={d} value={d}>{d}</option>)}
             </select>
-            <select value={lidarBrand} onChange={(e) => setLidarBrand(e.target.value)} style={{ maxWidth: 130 }}>
-              <option value="rplidar">思岚 RPLIDAR</option>
-              <option value="ydlidar">YDLIDAR</option>
+            <select
+              value={lidarBrand}
+              onChange={(e) => {
+                const b = e.target.value;
+                setLidarBrand(b);
+                if (b === 'lds01' || b === 'ldlidar') setLidarBaud('230400');
+                else if (b === 'ydlidar') setLidarBaud('128000');
+                else setLidarBaud('115200');
+              }}
+              style={{ maxWidth: 180 }}
+            >
+              <option value="rplidar">思岚 RPLIDAR (已预装)</option>
+              <option value="lds01">小米/LDS-01 (已预装)</option>
+              <option value="hokuyo">北阳 Hokuyo (已预装)</option>
+              <option value="ldlidar">乐动 LD19 / LD06</option>
+              <option value="ydlidar">YDLIDAR X2 / X4</option>
               <option value="custom">自定义串口</option>
             </select>
           </div>
           <div className="form-row" style={{ marginBottom: 8 }}>
             <select value={lidarBaud} onChange={(e) => setLidarBaud(e.target.value)}>
-              <option value="115200">波特率 115200</option>
-              <option value="256000">波特率 256000 (A2M12/S2)</option>
+              <option value="115200">波特率 115200 (A1/A2/Hokuyo)</option>
+              <option value="128000">波特率 128000 (YDLIDAR X4)</option>
+              <option value="230400">波特率 230400 (LDS-01/LD19/LD06)</option>
+              <option value="256000">波特率 256000 (RPLIDAR A2M12/S2)</option>
+              <option value="460800">波特率 460800 (RPLIDAR C1)</option>
             </select>
           </div>
           <div className="btn-row">
@@ -336,7 +352,7 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
           </div>
           <p className="mono" style={{ marginTop: 10, lineHeight: 1.5 }}>
             驱动代码：<code>src/hardware_drivers/lidar_driver.py</code><br />
-            自动识别 CP210x / CH340 / FTDI 芯片，发布标准 <code>/scan</code>。
+            原生支持思岚 / 小米 LDS-01 / Hokuyo / 乐动 LD19 / YDLIDAR，统一发布 <code>/scan</code>。
           </p>
         </div>
 
