@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import zipfile
 from collections import deque
 from typing import Any, Dict, List, Optional
 import urllib.request
@@ -59,6 +60,9 @@ except Exception:
     hardware_sniffer = None
 MAPS_DIR = os.path.join(WS_DIR, 'maps')
 FACES_DIR = os.path.join(WS_DIR, 'known_faces')
+EVENT_SNAP_DIR = os.path.join(WS_DIR, 'event_snapshots')
+EVENT_SNAP_META = os.path.join(EVENT_SNAP_DIR, 'snapshots.json')
+EVENT_SNAP_MAX = 30
 ROUTES_FILE = os.path.join(WS_DIR, 'saved_routes.json')
 FACES_META_FILE = os.path.join(FACES_DIR, 'faces_meta.json')
 HW_CONFIG_FILE = os.path.join(WS_DIR, 'hardware_config.json')
@@ -66,6 +70,7 @@ ALERTS_CONFIG_FILE = os.path.join(WS_DIR, 'alerts_config.json')
 
 os.makedirs(MAPS_DIR, exist_ok=True)
 os.makedirs(FACES_DIR, exist_ok=True)
+os.makedirs(EVENT_SNAP_DIR, exist_ok=True)
 
 HW_TARGETS = ('camera', 'lidar', 'chassis')
 LOG_TARGETS = ('camera', 'lidar', 'chassis', 'stack')
@@ -83,6 +88,8 @@ DEFAULT_ALERTS_CONFIG = {
 }
 _HW_CONFIG_LOCK = threading.Lock()
 _ALERTS_CONFIG_LOCK = threading.Lock()
+_EVENT_SNAP_LOCK = threading.Lock()
+_EVENT_SNAP_SEQ = 0
 _SNIFF_BASELINE_LOCK = threading.Lock()
 _SNIFF_BASELINE = None
 _LAST_SCHEDULED_PATROL_TS = 0.0
@@ -324,6 +331,139 @@ def safe_basename(raw_name: str) -> str:
     if not name or name in ('.', '..'):
         return ''
     return name
+
+
+def _encode_snapshot_jpeg(bgr_or_jpg) -> Optional[bytes]:
+    """Normalize raw JPEG bytes or OpenCV BGR ndarray into JPEG bytes."""
+    if bgr_or_jpg is None:
+        return None
+    if isinstance(bgr_or_jpg, (bytes, bytearray)):
+        raw = bytes(bgr_or_jpg)
+        return raw if len(raw) > 0 else None
+    if isinstance(bgr_or_jpg, np.ndarray) and bgr_or_jpg.size > 0:
+        if hasattr(cv2, 'imencode'):
+            ok, jpg = cv2.imencode('.jpg', bgr_or_jpg, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+            if ok:
+                return jpg.tobytes()
+        try:
+            rgb = bgr_or_jpg[:, :, ::-1] if bgr_or_jpg.ndim == 3 and bgr_or_jpg.shape[2] >= 3 else bgr_or_jpg
+            buf = io.BytesIO()
+            PILImage.fromarray(rgb.astype(np.uint8)).save(buf, format='JPEG', quality=82)
+            return buf.getvalue()
+        except Exception:
+            return None
+    return None
+
+
+def _write_event_snap_meta_locked(snaps: List[Dict[str, Any]], meta_file: str) -> None:
+    parent = os.path.dirname(meta_file)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f'{meta_file}.tmp.{os.getpid()}.{threading.get_ident()}'
+    try:
+        with open(tmp_path, 'w', encoding='utf-8') as f:
+            json.dump(snaps, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, meta_file)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        with open(meta_file, 'w', encoding='utf-8') as f:
+            json.dump(snaps, f, ensure_ascii=False, indent=2)
+
+
+def load_event_snapshots(meta_file: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Thread-safe read of persisted event snapshot metadata list (newest first)."""
+    path = meta_file or EVENT_SNAP_META
+    with _EVENT_SNAP_LOCK:
+        if not os.path.isfile(path):
+            return []
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            return list(data) if isinstance(data, list) else []
+        except Exception:
+            return []
+
+
+def save_event_snapshot(evt: dict, bgr_or_jpg, snap_dir: Optional[str] = None, meta_file: Optional[str] = None, max_items: int = EVENT_SNAP_MAX) -> Optional[Dict[str, Any]]:
+    """Thread-safe persistence of familiar/stranger event snapshot with ring-buffer cleanup."""
+    global _EVENT_SNAP_SEQ
+    if not isinstance(evt, dict):
+        return None
+    jpg_bytes = _encode_snapshot_jpeg(bgr_or_jpg)
+    if not jpg_bytes:
+        return None
+
+    target_dir = snap_dir or EVENT_SNAP_DIR
+    target_meta = meta_file or (os.path.join(target_dir, 'snapshots.json') if snap_dir else EVENT_SNAP_META)
+    limit = max(1, int(max_items))
+
+    with _EVENT_SNAP_LOCK:
+        os.makedirs(target_dir, exist_ok=True)
+        _EVENT_SNAP_SEQ += 1
+        ts_ms = int(time.time() * 1000)
+        evt_type = re.sub(r'[^a-zA-Z0-9_-]+', '_', str(evt.get('type') or 'event')).strip('_') or 'event'
+        snap_id = f'{ts_ms}_{_EVENT_SNAP_SEQ}'
+        fname = f'snap_{snap_id}_{evt_type}.jpg'
+        fpath = os.path.join(target_dir, fname)
+        with open(fpath, 'wb') as f:
+            f.write(jpg_bytes)
+
+        snaps: List[Dict[str, Any]] = []
+        if os.path.isfile(target_meta):
+            try:
+                with open(target_meta, 'r', encoding='utf-8') as f:
+                    loaded = json.load(f)
+                if isinstance(loaded, list):
+                    snaps = loaded
+            except Exception:
+                snaps = []
+
+        rec: Dict[str, Any] = {
+            'id': snap_id,
+            'type': str(evt.get('type') or ''),
+            'level': str(evt.get('level') or 'info'),
+            'name': str(evt.get('name') or ''),
+            'similarity': evt.get('similarity'),
+            'message': str(evt.get('message') or ''),
+            'time': str(evt.get('time') or time.strftime('%H:%M:%S')),
+            'file': fname,
+            'image_url': f'/api/v1/events/snapshots/{fname}',
+        }
+        snaps.insert(0, rec)
+        overflow = snaps[limit:]
+        snaps = snaps[:limit]
+        for old in overflow:
+            old_file = safe_basename(str(old.get('file') or '')) if isinstance(old, dict) else ''
+            if old_file:
+                old_path = os.path.join(target_dir, old_file)
+                try:
+                    if os.path.isfile(old_path):
+                        os.remove(old_path)
+                except OSError:
+                    pass
+        _write_event_snap_meta_locked(snaps, target_meta)
+        return rec
+
+
+def clear_event_snapshots(snap_dir: Optional[str] = None, meta_file: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Thread-safe removal of all stored event snapshots and metadata."""
+    target_dir = snap_dir or EVENT_SNAP_DIR
+    target_meta = meta_file or (os.path.join(target_dir, 'snapshots.json') if snap_dir else EVENT_SNAP_META)
+    with _EVENT_SNAP_LOCK:
+        os.makedirs(target_dir, exist_ok=True)
+        for pattern in ('*.jpg', '*.jpeg', '*.png'):
+            for fpath in glob.glob(os.path.join(target_dir, pattern)):
+                try:
+                    if os.path.isfile(fpath):
+                        os.remove(fpath)
+                except OSError:
+                    pass
+        _write_event_snap_meta_locked([], target_meta)
+    return []
 
 
 def quat_from_yaw(yaw: float):
@@ -763,11 +903,21 @@ class YardBotBridge(Node):
 
     def add_event(self, evt: dict):
         with self.lock:
-            self.events.appendleft(evt)
+            snap_src = self.latest_ann_jpg if self.latest_ann_jpg is not None else self.latest_raw_bgr
         if evt.get('type') in ('familiar_greeting', 'stranger_detected'):
+            if snap_src is not None:
+                try:
+                    snap = save_event_snapshot(evt, snap_src)
+                    if snap and 'image_url' not in evt:
+                        evt = dict(evt)
+                        evt['image_url'] = snap['image_url']
+                except Exception:
+                    pass
             m = String()
             m.data = json.dumps(evt, ensure_ascii=False)
             self.greet_pub.publish(m)
+        with self.lock:
+            self.events.appendleft(evt)
 
     def _hz(self, dq):
         now = time.time()
@@ -862,12 +1012,16 @@ class YardBotBridge(Node):
         except Exception:
             return
         self.cam_res = f'{bgr.shape[1]}x{bgr.shape[0]}'
-        ann = self.face_engine.process_frame(bgr, event_cb=self.add_event)
+        pending_evts = []
+        ann = self.face_engine.process_frame(bgr, event_cb=pending_evts.append)
         ok, jpg = cv2.imencode('.jpg', ann, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+        jpg_bytes = jpg.tobytes() if ok else None
         with self.lock:
             self.latest_raw_bgr = bgr
-            if ok:
-                self.latest_ann_jpg = jpg.tobytes()
+            if jpg_bytes is not None:
+                self.latest_ann_jpg = jpg_bytes
+        for evt in pending_evts:
+            self.add_event(evt)
 
     def send_teleop(self, vx: float, wz: float):
         msg = Twist()
@@ -1897,6 +2051,29 @@ def api_set_alerts_config(body: Dict[str, Any]):
     return {'ok': True, 'config': saved}
 
 
+@api_v1.get('/events/snapshots')
+def api_list_event_snapshots():
+    return {'ok': True, 'snapshots': load_event_snapshots()}
+
+
+@api_v1.get('/events/snapshots/{filename:path}')
+def api_get_event_snapshot(filename: str):
+    raw_fname = urllib.parse.unquote(filename)
+    fname = os.path.basename(raw_fname)
+    if not fname or fname in ('.', '..') or fname != raw_fname or '/' in raw_fname or '\\' in raw_fname:
+        return JSONResponse({'ok': False, 'error': 'invalid snapshot filename'}, status_code=400)
+    fpath = os.path.join(EVENT_SNAP_DIR, fname)
+    if os.path.isfile(fpath):
+        return FileResponse(fpath, media_type='image/jpeg', headers={'Cache-Control': 'no-cache'})
+    return JSONResponse({'ok': False, 'error': 'snapshot not found'}, status_code=404)
+
+
+@api_v1.delete('/events/snapshots')
+def api_clear_event_snapshots():
+    clear_event_snapshots()
+    return {'ok': True, 'snapshots': []}
+
+
 @api_v1.get('/sensors')
 def api_sensors():
     return {'mode': PROC_CTRL.mode, 'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode)}
@@ -2010,6 +2187,109 @@ def api_hw_diff_compare():
     return {'ok': True, 'diff': diff, 'after': after}
 
 
+def run_hardware_verify() -> Dict[str, Any]:
+    """One-click physical/sim integration readiness check across /scan, /odom, /camera, Nav2, and 3 drivers."""
+    mode = PROC_CTRL.mode if PROC_CTRL is not None else 'sim'
+    hw_running = PROC_CTRL.hw_status() if PROC_CTRL is not None else {k: False for k in HW_TARGETS}
+
+    hz_fn = getattr(ROS_BRIDGE, '_hz', None) if ROS_BRIDGE is not None else None
+    scan_hz = float(hz_fn(getattr(ROS_BRIDGE, 'ts_scan', []))) if callable(hz_fn) else 0.0
+    odom_hz = float(hz_fn(getattr(ROS_BRIDGE, 'ts_odom', []))) if callable(hz_fn) else 0.0
+    cam_hz = float(hz_fn(getattr(ROS_BRIDGE, 'ts_cam', []))) if callable(hz_fn) else 0.0
+    scan_beams = int(getattr(ROS_BRIDGE, 'scan_beams', 0) or 0) if ROS_BRIDGE is not None else 0
+    cam_res = str(getattr(ROS_BRIDGE, 'cam_res', '') or '') if ROS_BRIDGE is not None else ''
+
+    plan_client = getattr(ROS_BRIDGE, 'plan_client', None) if ROS_BRIDGE is not None else None
+    follow_client = getattr(ROS_BRIDGE, 'follow_client', None) if ROS_BRIDGE is not None else None
+    nav2_ready = bool(
+        plan_client is not None
+        and follow_client is not None
+        and hasattr(plan_client, 'server_is_ready')
+        and hasattr(follow_client, 'server_is_ready')
+        and plan_client.server_is_ready()
+        and follow_client.server_is_ready()
+    )
+
+    drivers_ok = all(bool(hw_running.get(k, False)) for k in HW_TARGETS)
+    drivers_detail = (
+        f"相机:{'运行中' if hw_running.get('camera') else '未运行'} · "
+        f"雷达:{'运行中' if hw_running.get('lidar') else '未运行'} · "
+        f"底盘:{'运行中' if hw_running.get('chassis') else '未运行'}"
+    )
+
+    items: List[Dict[str, Any]] = [
+        {
+            'id': 'scan',
+            'name': '2D 激光雷达话题 (/scan)',
+            'ok': scan_hz > 0.0,
+            'detail': f'在线 · {scan_hz} Hz · {scan_beams} 线' if scan_hz > 0.0 else '未检测到 /scan 实时数据 (0 Hz)',
+            'action_hint': '' if scan_hz > 0.0 else (
+                '请在「硬件接入」启动激光雷达驱动并检查 /dev/ttyUSB* 连接' if mode == 'real' else '请先启动仿真建图或仿真导航以发布 /scan'
+            ),
+        },
+        {
+            'id': 'odom',
+            'name': '底盘里程计话题 (/odom)',
+            'ok': odom_hz > 0.0,
+            'detail': f'在线 · {odom_hz} Hz' if odom_hz > 0.0 else '未检测到 /odom 实时数据 (0 Hz)',
+            'action_hint': '' if odom_hz > 0.0 else (
+                '请在「硬件接入」启动底盘驱动并确认串口/CAN 通信正常' if mode == 'real' else '请先启动仿真建图或仿真导航以发布 /odom'
+            ),
+        },
+        {
+            'id': 'camera',
+            'name': '前置 RGB 相机话题 (/camera)',
+            'ok': cam_hz > 0.0,
+            'detail': (f'在线 · {cam_hz} Hz' + (f' · {cam_res}' if cam_res else '')) if cam_hz > 0.0 else '未检测到相机图像流 (0 Hz)',
+            'action_hint': '' if cam_hz > 0.0 else (
+                '请在「硬件接入」启动摄像头驱动并检查 /dev/video* 权限' if mode == 'real' else '请先启动仿真导航以开启前置相机流'
+            ),
+        },
+        {
+            'id': 'nav2',
+            'name': 'Nav2 导航服务 (compute_path / follow_path)',
+            'ok': nav2_ready,
+            'detail': 'ComputePathToPose 与 FollowPath Action 服务均已就绪' if nav2_ready else 'Nav2 Action 服务未就绪',
+            'action_hint': '' if nav2_ready else '请前往「巡逻导航」页面启动 Nav2 导航栈',
+        },
+        {
+            'id': 'drivers',
+            'name': '三路硬件驱动运行状态 (相机/雷达/底盘)',
+            'ok': drivers_ok,
+            'detail': drivers_detail,
+            'action_hint': '' if drivers_ok else (
+                '可点击「一键启动全部驱动」拉起未运行的硬件驱动' if mode == 'real' else '当前为仿真模式，无需启动真机硬件驱动'
+            ),
+        },
+    ]
+
+    ready_for_mapping = bool(scan_hz > 0.0 and odom_hz > 0.0)
+    ready_for_navigation = bool(scan_hz > 0.0 and odom_hz > 0.0 and nav2_ready)
+
+    if ready_for_navigation and cam_hz > 0.0:
+        summary = '全部核心传感器与 Nav2 服务已就绪，可进行建图、自主导航巡逻与人脸迎宾'
+    elif ready_for_navigation:
+        summary = '激光、里程计与 Nav2 已就绪，可进行建图与自主导航（相机未在线，人脸迎宾暂不可用）'
+    elif ready_for_mapping:
+        summary = '激光与里程计话题在线，已满足建图条件（Nav2 尚未就绪，暂不可自主导航）'
+    else:
+        summary = '核心传感器话题未就绪，请按各项提示启动硬件驱动或仿真任务栈'
+
+    return {
+        'ok': True,
+        'mode': mode,
+        'ready_for_mapping': ready_for_mapping,
+        'ready_for_navigation': ready_for_navigation,
+        'summary': summary,
+        'items': items,
+    }
+
+
+@api_v1.get('/hardware/verify')
+def api_hw_verify():
+    return run_hardware_verify()
+
+
 @api_v1.post('/hardware/auto_apply')
 def api_hw_auto_apply():
     snap = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
@@ -2054,6 +2334,38 @@ def api_live_map_png():
     return JSONResponse({'error': 'waiting for live /map'}, status_code=404)
 
 
+@api_v1.get('/maps/{map_name:path}/export')
+def api_export_map_zip(map_name: str):
+    raw_mname = urllib.parse.unquote(map_name)
+    mname = safe_basename(raw_mname)
+    if not mname or mname != raw_mname or '/' in raw_mname or '\\' in raw_mname:
+        return JSONResponse({'ok': False, 'error': 'invalid map name'}, status_code=400)
+    ypath = os.path.join(MAPS_DIR, f'{mname}.yaml')
+    if not os.path.isfile(ypath):
+        return JSONResponse({'ok': False, 'error': 'map not found'}, status_code=404)
+    try:
+        with open(ypath, 'r', encoding='utf-8') as f:
+            meta = yaml.safe_load(f) or {}
+    except Exception:
+        meta = {}
+    pgm_ref = meta.get('image', f'{mname}.pgm')
+    pgm_path = pgm_ref if os.path.isabs(pgm_ref) else os.path.join(MAPS_DIR, os.path.basename(str(pgm_ref)))
+    if not os.path.isfile(pgm_path):
+        return JSONResponse({'ok': False, 'error': 'map pgm file not found'}, status_code=404)
+    png_bytes = render_map_png(mname)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.write(ypath, arcname=f'{mname}.yaml')
+        zf.write(pgm_path, arcname=f'{mname}.pgm')
+        if png_bytes:
+            zf.writestr(f'{mname}.png', png_bytes)
+    return Response(
+        content=buf.getvalue(),
+        media_type='application/zip',
+        headers={'Content-Disposition': f'attachment; filename="{mname}.zip"'},
+    )
+
+
 @api_v1.get('/maps/{map_name:path}.png')
 def api_saved_map_png(map_name: str):
     raw_mname = urllib.parse.unquote(map_name)
@@ -2064,6 +2376,52 @@ def api_saved_map_png(map_name: str):
     if png:
         return Response(content=png, media_type='image/png', headers={'Cache-Control': 'no-cache'})
     return JSONResponse({'error': 'map not found'}, status_code=404)
+
+
+@api_v1.delete('/maps/{map_name:path}')
+def api_delete_map(map_name: str):
+    raw_mname = urllib.parse.unquote(map_name)
+    mname = safe_basename(raw_mname)
+    if not mname or mname != raw_mname or '/' in raw_mname or '\\' in raw_mname:
+        return JSONResponse({'ok': False, 'error': 'invalid map name'}, status_code=400)
+    if PROC_CTRL is not None and PROC_CTRL.active_stack == 'navigation' and PROC_CTRL.active_map == mname:
+        return JSONResponse({'ok': False, 'error': f'当前正在使用地图 {mname} 进行导航，请先停止导航后再删除'}, status_code=400)
+
+    ypath = os.path.join(MAPS_DIR, f'{mname}.yaml')
+    pgm_default = os.path.join(MAPS_DIR, f'{mname}.pgm')
+    png_path = os.path.join(MAPS_DIR, f'{mname}.png')
+    candidates = [ypath, pgm_default, png_path]
+
+    if os.path.isfile(ypath):
+        try:
+            with open(ypath, 'r', encoding='utf-8') as f:
+                meta = yaml.safe_load(f) or {}
+            img_ref = meta.get('image')
+            if isinstance(img_ref, str) and img_ref.strip():
+                ref_base = safe_basename(img_ref.strip())
+                if ref_base:
+                    ref_path = os.path.join(MAPS_DIR, ref_base)
+                    if ref_path not in candidates:
+                        candidates.append(ref_path)
+        except Exception:
+            pass
+
+    existing = [p for p in candidates if os.path.isfile(p)]
+    if not existing:
+        return JSONResponse({'ok': False, 'error': 'map not found'}, status_code=404)
+    for p in existing:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    if ROS_BRIDGE is not None:
+        ROS_BRIDGE.add_event({
+            'type': 'mapping',
+            'level': 'info',
+            'message': f'已安全删除地图：{mname}',
+            'time': time.strftime('%H:%M:%S'),
+        })
+    return {'ok': True, 'deleted': mname, 'maps': list_saved_maps()}
 
 
 # ---------------- Navigation & Routes ----------------
