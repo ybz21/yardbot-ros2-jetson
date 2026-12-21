@@ -6,8 +6,23 @@ let liveMapLoaded = false;
 let savedMapMeta = { width: 239, height: 199, resolution: 0.05, origin: [-5.97, -4.97, 0] };
 let liveMapMeta = null;
 let waypoints = [];
+let savedRoutes = [];
 let uploadBase64 = '';
 let lastMapRefresh = 0;
+
+// Robustness & UX state
+let pollFailCount = 0;
+let isDisconnected = false;
+const SIM_BOOT_ESTIMATE_SEC = 25;
+let simBootActive = false;
+let simBootStartTs = 0;
+let simBootTimer = null;
+let savedHwConfig = null;
+let currentLogTarget = '';
+const activeTeleopKeys = new Set();
+let lastTeleopSentTs = 0;
+let lastTeleopCmd = '';
+let keyupStopTimer = null;
 
 function showToast(msg) {
   const el = document.getElementById('toast');
@@ -30,12 +45,20 @@ async function api(url, method = 'GET', body = null) {
 function switchTab(name) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
+  if (name !== 'mapping' && activeTeleopKeys.size > 0) {
+    activeTeleopKeys.clear();
+    teleop(0, 0);
+    resetTeleopHint();
+  }
+  if (name === 'navigation') {
+    refreshSavedRoutes();
+  }
   if (name === 'faces') {
     refreshFaces();
     refreshEnrollSnap();
   }
   if (name === 'hardware') {
-    sniffHardware();
+    loadHwConfig().then(() => sniffHardware());
   }
   drawAllCanvases();
 }
@@ -43,6 +66,7 @@ function switchTab(name) {
 async function setMode(mode) {
   const res = await api('/api/mode', 'POST', { mode });
   if (res.ok) {
+    if (mode === 'real') stopSimBootProgress(false);
     showToast(mode === 'sim' ? '已切换为【仿真模式 (Gazebo)】' : '已切换为【物理世界 (真机传感器)】');
     renderSensors(res.sensors || []);
     pollState();
@@ -68,7 +92,68 @@ function renderSensors(sensors) {
   `).join('');
 }
 
+function isScanOnline(state) {
+  if (!state || !Array.isArray(state.sensors)) return false;
+  const lidar = state.sensors.find(s => s.id === 'lidar');
+  return !!(lidar && lidar.ok);
+}
+
+function updateSimBootUI() {
+  if (!simBootActive) return;
+  const elapsed = (Date.now() - simBootStartTs) / 1000;
+  const remaining = Math.max(0, Math.ceil(SIM_BOOT_ESTIMATE_SEC - elapsed));
+  const pct = elapsed < SIM_BOOT_ESTIMATE_SEC
+    ? Math.min(95, Math.round((elapsed / SIM_BOOT_ESTIMATE_SEC) * 95))
+    : 95;
+  const bar = document.getElementById('sim-boot-bar-fill');
+  const cd = document.getElementById('sim-boot-countdown');
+  if (bar) bar.style.width = `${pct}%`;
+  if (cd) {
+    cd.textContent = remaining > 0
+      ? `预计剩余 ${remaining}s（Gazebo 初始化）`
+      : 'Gazebo 加载中，等待 /scan 首帧上线...';
+  }
+}
+
+function startSimBootProgress(stackName) {
+  const mode = appState ? appState.mode : 'sim';
+  if (mode !== 'sim' || isScanOnline(appState)) return;
+  simBootActive = true;
+  simBootStartTs = Date.now();
+  const banner = document.getElementById('sim-boot-banner');
+  const title = document.getElementById('sim-boot-title');
+  if (title) {
+    title.textContent = stackName === 'mapping'
+      ? '仿真建图启动中（正在初始化 Gazebo + slam_toolbox，等待 /scan 上线）...'
+      : '仿真导航启动中（正在初始化 Gazebo + Nav2，等待 /scan 上线）...';
+  }
+  if (banner) banner.classList.remove('hidden');
+  clearInterval(simBootTimer);
+  updateSimBootUI();
+  simBootTimer = setInterval(updateSimBootUI, 250);
+}
+
+function stopSimBootProgress(ready = false) {
+  if (!simBootActive && !simBootTimer) return;
+  clearInterval(simBootTimer);
+  simBootTimer = null;
+  simBootActive = false;
+  const banner = document.getElementById('sim-boot-banner');
+  const bar = document.getElementById('sim-boot-bar-fill');
+  const cd = document.getElementById('sim-boot-countdown');
+  if (ready) {
+    if (bar) bar.style.width = '100%';
+    if (cd) cd.textContent = '/scan 已在线，仿真启动完成';
+    setTimeout(() => {
+      if (!simBootActive && banner) banner.classList.add('hidden');
+    }, 650);
+  } else if (banner) {
+    banner.classList.add('hidden');
+  }
+}
+
 async function stopAllStacks() {
+  stopSimBootProgress(false);
   const res = await api('/api/stack/stop', 'POST', {});
   showToast(res.message || '已停止');
   pollState();
@@ -80,12 +165,13 @@ async function startMapping() {
   liveMapMeta = null;
   liveMapImg = new Image();
   liveMapImg.onload = () => { liveMapLoaded = true; drawAllCanvases(); };
-  document.getElementById('slam-phase').textContent = '启动中（加载 Gazebo + slam_toolbox，约 20s）...';
+  document.getElementById('slam-phase').textContent = '启动中（加载 Gazebo + slam_toolbox，约 25s）...';
   document.getElementById('slam-area').textContent = '0.0 m²';
   document.getElementById('slam-dim').textContent = '-- × --';
   document.getElementById('slam-occ').textContent = '0';
   document.getElementById('slam-upd').textContent = '0 次';
   drawAllCanvases();
+  startSimBootProgress('mapping');
   const res = await api('/api/mapping/start', 'POST', { auto_drive: autoDrive });
   showToast(res.message || '建图已启动');
   pollState();
@@ -139,6 +225,7 @@ function selectMapForPreview(name) {
 async function startNavigation() {
   const m = document.getElementById('select-nav-map').value || 'courtyard_map';
   selectMapForPreview(m);
+  startSimBootProgress('navigation');
   const res = await api('/api/nav/start', 'POST', { map: m });
   showToast(res.message || '导航系统启动中');
   pollState();
@@ -162,6 +249,82 @@ function loadPresetRoute() {
 function undoWaypoint() { waypoints.pop(); updateWpCount(); drawAllCanvases(); }
 function clearWaypoints() { waypoints = []; updateWpCount(); drawAllCanvases(); }
 function updateWpCount() { document.getElementById('wp-count').textContent = `${waypoints.length} 航点`; }
+
+async function refreshSavedRoutes() {
+  try {
+    const res = await api('/api/routes');
+    savedRoutes = Array.isArray(res.routes) ? res.routes : [];
+    const sel = document.getElementById('select-saved-route');
+    if (!sel) return;
+    const prev = sel.value;
+    if (!savedRoutes.length) {
+      sel.innerHTML = '<option value="">暂无已存路线</option>';
+      return;
+    }
+    sel.innerHTML = savedRoutes.map((r, i) => {
+      const cnt = Array.isArray(r.waypoints) ? r.waypoints.length : 0;
+      const label = `${r.name || ('路线 ' + (i + 1))} (${cnt} 点)`;
+      return `<option value="${i}">${label}</option>`;
+    }).join('');
+    if (prev !== '' && Number(prev) < savedRoutes.length) {
+      sel.value = prev;
+    }
+  } catch (err) {
+    // ignore transient error
+  }
+}
+
+async function saveCurrentRoute() {
+  if (!waypoints.length) {
+    showToast('请先在地图上划定航点后再保存路线');
+    return;
+  }
+  await refreshSavedRoutes();
+  const input = document.getElementById('input-route-name');
+  const rawName = input ? input.value.trim() : '';
+  const name = rawName || `巡逻路线_${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
+  const entry = {
+    name,
+    saved_at: new Date().toLocaleString('zh-CN', { hour12: false }),
+    waypoints: waypoints.map(w => ({ ...w })),
+  };
+  const existIdx = savedRoutes.findIndex(r => r && r.name === name);
+  if (existIdx >= 0) {
+    savedRoutes[existIdx] = entry;
+  } else {
+    savedRoutes.unshift(entry);
+  }
+  const res = await api('/api/routes/save', 'POST', { routes: savedRoutes });
+  if (res.ok) {
+    if (input) input.value = '';
+    await refreshSavedRoutes();
+    const sel = document.getElementById('select-saved-route');
+    const newIdx = savedRoutes.findIndex(r => r && r.name === name);
+    if (sel && newIdx >= 0) sel.value = String(newIdx);
+    showToast(`路线【${name}】已保存（${waypoints.length} 个航点）`);
+  } else {
+    showToast(res.error || '保存路线失败');
+  }
+}
+
+async function loadSavedRoute() {
+  await refreshSavedRoutes();
+  if (!savedRoutes.length) {
+    showToast('暂无已保存路线，请先点击【保存路线】');
+    return;
+  }
+  const sel = document.getElementById('select-saved-route');
+  const idx = sel && sel.value !== '' ? Number(sel.value) : 0;
+  const route = savedRoutes[idx] || savedRoutes[0];
+  if (!route || !Array.isArray(route.waypoints) || !route.waypoints.length) {
+    showToast('所选路线无有效航点');
+    return;
+  }
+  waypoints = route.waypoints.map(w => ({ ...w }));
+  updateWpCount();
+  drawAllCanvases();
+  showToast(`已加载路线【${route.name || '未命名路线'}】（${waypoints.length} 个航点）`);
+}
 
 async function updateFaceConfig() {
   const greet_enabled = document.getElementById('chk-greet').checked;
@@ -262,6 +425,114 @@ async function deleteFace(key) {
 }
 
 // Hardware Sniffing & Real Driver Controls
+function ensureSelectOption(selEl, val, label) {
+  if (!selEl || val === undefined || val === null || val === '') return;
+  const strVal = String(val);
+  const exists = Array.from(selEl.options).some(o => o.value === strVal);
+  if (!exists) {
+    const opt = document.createElement('option');
+    opt.value = strVal;
+    opt.textContent = label || strVal;
+    selEl.appendChild(opt);
+  }
+  selEl.value = strVal;
+}
+
+function getHwFormConfig() {
+  const resParts = (document.getElementById('hw-cam-res').value || '640x480').split('x').map(Number);
+  return {
+    camera: {
+      device: document.getElementById('hw-cam-dev').value,
+      width: resParts[0] || 640,
+      height: resParts[1] || 480,
+      fps: 15,
+    },
+    lidar: {
+      port: document.getElementById('hw-lidar-port').value,
+      brand: document.getElementById('hw-lidar-brand').value,
+      baudrate: Number(document.getElementById('hw-lidar-baud').value) || 115200,
+    },
+    chassis: {
+      port: document.getElementById('hw-chassis-port').value,
+      protocol: document.getElementById('hw-chassis-proto').value,
+    },
+  };
+}
+
+function applyHwConfig(raw) {
+  const cfg = (raw && raw.config) ? raw.config : raw;
+  if (!cfg || typeof cfg !== 'object') return;
+  savedHwConfig = cfg;
+  if (cfg.camera) {
+    if (cfg.camera.device) ensureSelectOption(document.getElementById('hw-cam-dev'), cfg.camera.device);
+    const resStr = cfg.camera.resolution || (cfg.camera.width && cfg.camera.height ? `${cfg.camera.width}x${cfg.camera.height}` : '');
+    if (resStr) ensureSelectOption(document.getElementById('hw-cam-res'), resStr, resStr.replace('x', '×'));
+  }
+  if (cfg.lidar) {
+    if (cfg.lidar.port) ensureSelectOption(document.getElementById('hw-lidar-port'), cfg.lidar.port);
+    if (cfg.lidar.brand) ensureSelectOption(document.getElementById('hw-lidar-brand'), cfg.lidar.brand);
+    if (cfg.lidar.baudrate) ensureSelectOption(document.getElementById('hw-lidar-baud'), String(cfg.lidar.baudrate), `波特率 ${cfg.lidar.baudrate}`);
+  }
+  if (cfg.chassis) {
+    if (cfg.chassis.port) ensureSelectOption(document.getElementById('hw-chassis-port'), cfg.chassis.port);
+    if (cfg.chassis.protocol) ensureSelectOption(document.getElementById('hw-chassis-proto'), cfg.chassis.protocol);
+  }
+}
+
+async function loadHwConfig() {
+  try {
+    const r = await fetch('/api/hardware/config');
+    if (!r.ok) return;
+    const d = await r.json();
+    applyHwConfig(d);
+  } catch (err) {
+    // backend may not have saved config yet
+  }
+}
+
+function updatePermBanner(cams, lidars, chassis) {
+  const unreadable = [...cams, ...lidars, ...chassis].filter(item => item && item.readable === false);
+  const banner = document.getElementById('hw-perm-banner');
+  const devEl = document.getElementById('hw-perm-devices');
+  if (!banner) return;
+  if (unreadable.length > 0) {
+    if (devEl) {
+      devEl.textContent = unreadable.map(u => u.device || u.name || '未知设备').join(', ');
+    }
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
+function copyPermCmd() {
+  const cmdEl = document.getElementById('hw-perm-cmd');
+  const cmd = (cmdEl ? cmdEl.textContent : '') || 'sudo usermod -aG dialout,video $USER';
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(cmd)
+      .then(() => showToast('已复制权限修复命令，执行后请重新登录生效'))
+      .catch(() => fallbackCopyText(cmd));
+  } else {
+    fallbackCopyText(cmd);
+  }
+}
+
+function fallbackCopyText(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand('copy');
+    showToast('已复制权限修复命令，执行后请重新登录生效');
+  } catch (err) {
+    showToast('复制失败，请手动选中命令复制');
+  }
+  document.body.removeChild(ta);
+}
+
 async function sniffHardware() {
   const d = await api('/api/hardware/sniff');
   const cams = d.cameras || [];
@@ -291,7 +562,14 @@ async function sniffHardware() {
     ? chassis.map(c => `<div class="hw-item ${c.readable ? '' : 'warn'}"><b>${c.device}</b> [${c.type}] — ${c.info}<br/><span class="mono">${c.status}</span></div>`).join('')
     : '<div class="mono">未嗅探到 CAN / UART 底盘接口</div>';
 
-  // Populate selects
+  // Show/hide permission fix banner when any device has readable === false
+  updatePermBanner(cams, lidars, chassis);
+
+  // Populate selects while preserving previously selected / restored values
+  const prevCam = document.getElementById('hw-cam-dev').value;
+  const prevLidar = document.getElementById('hw-lidar-port').value;
+  const prevChassis = document.getElementById('hw-chassis-port').value;
+
   if (cams.length) {
     document.getElementById('hw-cam-dev').innerHTML = cams.map(c => `<option value="${c.device}">${c.device} (${c.name})</option>`).join('');
   }
@@ -301,7 +579,27 @@ async function sniffHardware() {
   if (chassis.length) {
     document.getElementById('hw-chassis-port').innerHTML = chassis.map(c => `<option value="${c.device}">${c.device} [${c.type}]</option>`).join('');
   }
+  if (savedHwConfig) {
+    applyHwConfig(savedHwConfig);
+  } else {
+    if (prevCam) ensureSelectOption(document.getElementById('hw-cam-dev'), prevCam);
+    if (prevLidar) ensureSelectOption(document.getElementById('hw-lidar-port'), prevLidar);
+    if (prevChassis) ensureSelectOption(document.getElementById('hw-chassis-port'), prevChassis);
+  }
   showToast(`硬件嗅探完成：摄像头 ${cams.length} · 雷达串口 ${lidars.length} · 底盘接口 ${chassis.length}`);
+}
+
+async function bringupAllHw() {
+  const payload = getHwFormConfig();
+  const res = await api('/api/hardware/bringup_all', 'POST', payload);
+  showToast(res.message || (res.ok ? '已一键启动全部真机驱动' : '一键启动真机驱动失败'));
+  sniffHardware();
+}
+
+async function stopAllHw() {
+  const res = await api('/api/hardware/stop_all', 'POST', {});
+  showToast(res.message || '已停止全部真机驱动');
+  sniffHardware();
 }
 
 async function startHw(target) {
@@ -327,6 +625,57 @@ async function stopHw(target) {
   const res = await api('/api/hardware/stop', 'POST', { target });
   showToast(res.message || '已停止');
   sniffHardware();
+}
+
+function openHwLogs(target) {
+  currentLogTarget = target;
+  const labels = { camera: '摄像头', lidar: '激光雷达', chassis: '底盘' };
+  document.getElementById('hw-log-title').textContent = `${labels[target] || target}驱动日志（最新 80 行）`;
+  document.getElementById('hw-log-meta').textContent = '加载中...';
+  document.getElementById('hw-log-content').textContent = '正在获取驱动日志...';
+  document.getElementById('hw-log-modal').classList.remove('hidden');
+  refreshHwLogs();
+}
+
+async function refreshHwLogs() {
+  if (!currentLogTarget) return;
+  const contentEl = document.getElementById('hw-log-content');
+  const metaEl = document.getElementById('hw-log-meta');
+  try {
+    const r = await fetch(`/api/hardware/logs/${encodeURIComponent(currentLogTarget)}?lines=80`);
+    let rawText = '';
+    if (r.ok) {
+      const ctype = r.headers.get('content-type') || '';
+      if (ctype.includes('application/json')) {
+        const d = await r.json();
+        if (Array.isArray(d.lines)) rawText = d.lines.join('\n');
+        else if (typeof d.log === 'string') rawText = d.log;
+        else if (typeof d.content === 'string') rawText = d.content;
+        else if (d.error) rawText = d.error;
+      } else {
+        rawText = await r.text();
+      }
+    } else {
+      rawText = `获取日志失败 (HTTP ${r.status})`;
+    }
+    const lines = rawText ? rawText.split(/\r?\n/).slice(-80) : [];
+    contentEl.textContent = lines.length ? lines.join('\n') : '暂无驱动日志输出（请先启动对应硬件驱动）';
+    contentEl.scrollTop = contentEl.scrollHeight;
+    metaEl.textContent = `${lines.length} 行 · 更新于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
+  } catch (err) {
+    contentEl.textContent = `日志请求异常：${err.message || err}`;
+    metaEl.textContent = '请求失败';
+  }
+}
+
+function closeHwLogs() {
+  document.getElementById('hw-log-modal').classList.add('hidden');
+}
+
+function onHwLogBackdropClick(event) {
+  if (event.target && event.target.id === 'hw-log-modal') {
+    closeHwLogs();
+  }
 }
 
 // Coordinate conversion between world (x,y) and canvas (cx,cy)
@@ -558,8 +907,18 @@ document.getElementById('nav-canvas').addEventListener('click', (e) => {
 
 async function pollState() {
   try {
-    const s = await api('/api/state');
+    const resp = await fetch('/api/state');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const s = await resp.json();
     appState = s;
+
+    // Recover from disconnect state
+    if (isDisconnected) {
+      isDisconnected = false;
+      document.getElementById('disconnect-banner').classList.add('hidden');
+      showToast('已恢复与 Jetson 控制台的连接');
+    }
+    pollFailCount = 0;
 
     // Mode buttons
     document.getElementById('btn-mode-sim').classList.toggle('active', s.mode === 'sim');
@@ -575,6 +934,15 @@ async function pollState() {
 
     // Sensors
     renderSensors(s.sensors || []);
+
+    // Simulation boot progress lifecycle
+    if (simBootActive) {
+      if (s.mode !== 'sim' || s.active_stack === 'idle') {
+        stopSimBootProgress(false);
+      } else if (isScanOnline(s)) {
+        stopSimBootProgress(true);
+      }
+    }
 
     // Pose & status text
     const p = s.robot_pose || { x: 0, y: 0, yaw: 0 };
@@ -610,16 +978,119 @@ async function pollState() {
 
     drawAllCanvases();
   } catch (err) {
-    // ignore transient poll errors
+    pollFailCount += 1;
+    if (pollFailCount >= 3 && !isDisconnected) {
+      isDisconnected = true;
+      const banner = document.getElementById('disconnect-banner');
+      const txt = document.getElementById('disconnect-banner-text');
+      if (txt) txt.textContent = '与 Jetson 控制台连接中断，正在自动重连...';
+      if (banner) banner.classList.remove('hidden');
+    }
   }
 }
+
+// WASD + Space keyboard teleop in Tab 1 (Mapping) with throttle & debounce
+function isEditableElement(el) {
+  if (!el) return false;
+  const tag = (el.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return !!el.isContentEditable;
+}
+
+function isMappingTabActive() {
+  const tab = document.getElementById('tab-mapping');
+  return !!(tab && tab.classList.contains('active'));
+}
+
+function resetTeleopHint() {
+  const hint = document.getElementById('teleop-key-hint');
+  if (hint) hint.textContent = '键盘: W/A/S/D · Space 急停';
+}
+
+function sendThrottledKeyTeleop(vx, wz, forceImmediate = false) {
+  const cmdKey = `${vx},${wz}`;
+  const now = Date.now();
+  if (!forceImmediate && cmdKey === lastTeleopCmd && now - lastTeleopSentTs < 150) {
+    return;
+  }
+  lastTeleopSentTs = now;
+  lastTeleopCmd = cmdKey;
+  teleop(vx, wz);
+}
+
+const KEY_TELEOP_MAP = {
+  w: { vx: 0.45, wz: 0, label: 'W 前进' },
+  s: { vx: -0.35, wz: 0, label: 'S 后退' },
+  a: { vx: 0, wz: 0.9, label: 'A 左转' },
+  d: { vx: 0, wz: -0.9, label: 'D 右转' },
+};
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    const modal = document.getElementById('hw-log-modal');
+    if (modal && !modal.classList.contains('hidden')) {
+      closeHwLogs();
+      return;
+    }
+  }
+  if (!isMappingTabActive() || isEditableElement(e.target) || e.ctrlKey || e.metaKey || e.altKey) {
+    return;
+  }
+  const modal = document.getElementById('hw-log-modal');
+  if (modal && !modal.classList.contains('hidden')) return;
+
+  if (e.code === 'Space' || e.key === ' ') {
+    e.preventDefault();
+    activeTeleopKeys.clear();
+    clearTimeout(keyupStopTimer);
+    sendThrottledKeyTeleop(0, 0, true);
+    const hint = document.getElementById('teleop-key-hint');
+    if (hint) hint.textContent = '键盘遥控: Space 急停';
+    return;
+  }
+
+  const key = (e.key || '').toLowerCase();
+  const cmd = KEY_TELEOP_MAP[key];
+  if (!cmd) return;
+  e.preventDefault();
+  clearTimeout(keyupStopTimer);
+  activeTeleopKeys.add(key);
+  sendThrottledKeyTeleop(cmd.vx, cmd.wz, false);
+  const hint = document.getElementById('teleop-key-hint');
+  if (hint) hint.textContent = `键盘遥控: ${cmd.label}`;
+});
+
+document.addEventListener('keyup', (e) => {
+  const key = (e.key || '').toLowerCase();
+  if (!KEY_TELEOP_MAP[key]) return;
+  activeTeleopKeys.delete(key);
+  if (activeTeleopKeys.size === 0 && isMappingTabActive()) {
+    clearTimeout(keyupStopTimer);
+    keyupStopTimer = setTimeout(() => {
+      sendThrottledKeyTeleop(0, 0, true);
+      resetTeleopHint();
+    }, 80);
+  }
+});
+
+window.addEventListener('blur', () => {
+  if (activeTeleopKeys.size > 0) {
+    activeTeleopKeys.clear();
+    clearTimeout(keyupStopTimer);
+    sendThrottledKeyTeleop(0, 0, true);
+    resetTeleopHint();
+  }
+});
 
 savedMapImg.onload = drawAllCanvases;
 liveMapImg.onload = () => { liveMapLoaded = true; drawAllCanvases(); };
 if (location.hash === '#navigation') switchTab('navigation');
 else if (location.hash === '#faces') switchTab('faces');
+else if (location.hash === '#hardware') switchTab('hardware');
 refreshMaps();
 refreshFaces();
+refreshSavedRoutes();
+loadHwConfig();
 loadPresetRoute();
 pollState();
 if (!location.search.includes('once=1')) {
