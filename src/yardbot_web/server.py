@@ -38,7 +38,7 @@ from std_msgs.msg import String
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, 'static')
-WS_DIR = '/home/jetson/ros2_slam_ws'
+WS_DIR = os.environ.get('YARDBOT_WS_DIR', '/home/jetson/ros2_slam_ws')
 HW_DIR = os.path.join(os.path.dirname(BASE_DIR), 'hardware_drivers')
 if not os.path.isdir(HW_DIR):
     HW_DIR = os.path.join(WS_DIR, 'hardware_drivers')
@@ -52,9 +52,113 @@ MAPS_DIR = os.path.join(WS_DIR, 'maps')
 FACES_DIR = os.path.join(WS_DIR, 'known_faces')
 ROUTES_FILE = os.path.join(WS_DIR, 'saved_routes.json')
 FACES_META_FILE = os.path.join(FACES_DIR, 'faces_meta.json')
+HW_CONFIG_FILE = os.path.join(WS_DIR, 'hardware_config.json')
 
 os.makedirs(MAPS_DIR, exist_ok=True)
 os.makedirs(FACES_DIR, exist_ok=True)
+
+HW_TARGETS = ('camera', 'lidar', 'chassis')
+LOG_TARGETS = ('camera', 'lidar', 'chassis', 'stack')
+DEFAULT_HW_CONFIG = {
+    'camera': {'enabled': True, 'device': '/dev/video0', 'width': 640, 'height': 480, 'fps': 15},
+    'lidar': {'enabled': True, 'brand': 'rplidar', 'port': '/dev/ttyUSB0', 'baudrate': 115200},
+    'chassis': {'enabled': True, 'protocol': 'uart', 'port': '/dev/ttyTHS0', 'baudrate': 115200},
+}
+_HW_CONFIG_LOCK = threading.Lock()
+
+
+def _default_hw_config_copy() -> dict:
+    return {k: dict(v) for k, v in DEFAULT_HW_CONFIG.items()}
+
+
+def load_hw_config(config_file: str = None) -> dict:
+    """Thread-safe load of persisted hardware driver configuration merged with defaults."""
+    path = config_file or HW_CONFIG_FILE
+    cfg = _default_hw_config_copy()
+    with _HW_CONFIG_LOCK:
+        if os.path.exists(path):
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    for t in HW_TARGETS:
+                        if isinstance(raw.get(t), dict):
+                            cfg[t].update(raw[t])
+            except Exception:
+                pass
+    return cfg
+
+
+def save_hw_config(new_cfg: dict, config_file: str = None) -> dict:
+    """Thread-safe merge & persist of hardware driver configuration to JSON."""
+    path = config_file or HW_CONFIG_FILE
+    cfg = load_hw_config(path)
+    if isinstance(new_cfg, dict):
+        src = new_cfg.get('config') if isinstance(new_cfg.get('config'), dict) else new_cfg
+        for t in HW_TARGETS:
+            if isinstance(src.get(t), dict):
+                cleaned = {k: v for k, v in src[t].items() if k != 'target'}
+                cfg[t].update(cleaned)
+    with _HW_CONFIG_LOCK:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_path = f'{path}.tmp.{os.getpid()}.{threading.get_ident()}'
+        try:
+            with open(tmp_path, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return cfg
+
+
+def update_hw_target_config(target: str, target_cfg: dict, config_file: str = None) -> dict:
+    """Persist configuration for a single hardware target (camera/lidar/chassis)."""
+    if target not in HW_TARGETS:
+        return load_hw_config(config_file)
+    cleaned = {k: v for k, v in (target_cfg or {}).items() if k != 'target'}
+    return save_hw_config({target: cleaned}, config_file=config_file)
+
+
+def get_log_path(target: str):
+    """Map a validated log target name to its /tmp log file path."""
+    if not isinstance(target, str):
+        return None
+    clean = os.path.basename(target.strip())
+    if clean != target.strip() or clean not in LOG_TARGETS:
+        return None
+    if clean == 'stack':
+        return '/tmp/yardbot_stack.log'
+    return f'/tmp/yardbot_hw_{clean}.log'
+
+
+def read_tail_lines(filepath: str, max_lines: int = 80) -> list:
+    """Safely read the last max_lines lines of a log file; returns [] if missing or unreadable."""
+    if not filepath or not os.path.isfile(filepath):
+        return []
+    limit = max(1, min(int(max_lines), 500))
+    try:
+        with open(filepath, 'r', encoding='utf-8', errors='replace') as f:
+            return [line.rstrip('\r\n') for line in deque(f, maxlen=limit)]
+    except OSError:
+        return []
+
+
+def safe_basename(raw_name: str) -> str:
+    """Return a path-traversal-safe basename or empty string if invalid."""
+    if not isinstance(raw_name, str):
+        return ''
+    name = os.path.basename(raw_name)
+    if not name or name in ('.', '..'):
+        return ''
+    return name
 
 
 def quat_from_yaw(yaw: float):
@@ -259,13 +363,14 @@ class FaceEngine:
                 meta = json.load(f)
             if key not in meta:
                 return False
-            fname = meta[key].get('file', '')
+            fname = safe_basename(meta[key].get('file', ''))
             del meta[key]
             with open(self.meta_file, 'w', encoding='utf-8') as f:
                 json.dump(meta, f, ensure_ascii=False, indent=2)
-            fpath = os.path.join(self.faces_dir, fname)
-            if fname and os.path.exists(fpath):
-                os.remove(fpath)
+            if fname:
+                fpath = os.path.join(self.faces_dir, fname)
+                if os.path.exists(fpath):
+                    os.remove(fpath)
         self.reload()
         return True
 
@@ -742,22 +847,65 @@ class ProcessController:
             )
             time.sleep(1.0)
 
-    def stop_all(self):
+    def _terminate_proc(self, p, wait_sec: float = 0.5):
+        if p is None:
+            return
+        try:
+            if p.poll() is None:
+                os.killpg(os.getpgid(p.pid), signal.SIGINT)
+                try:
+                    p.wait(timeout=wait_sec)
+                except subprocess.TimeoutExpired:
+                    pass
+            if p.poll() is None:
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                try:
+                    p.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
+        except Exception:
+            pass
+
+    def _stop_all_hw_locked(self):
+        stopped = []
+        for k in list(self.hw_procs.keys()):
+            p = self.hw_procs.pop(k, None)
+            if p is not None:
+                self._terminate_proc(p, wait_sec=0.5)
+                stopped.append(k)
+        return stopped
+
+    def stop_all_hw(self):
+        with self.lock:
+            stopped = self._stop_all_hw_locked()
+        self.bridge.add_event({
+            'type': 'hardware', 'level': 'info',
+            'message': f'已停止全部硬件驱动（{", ".join(stopped) if stopped else "无运行中驱动"}）',
+            'time': time.strftime('%H:%M:%S'),
+        })
+        return True, '已停止全部硬件驱动'
+
+    def stop_all(self, include_hw: bool = True):
         with self.lock:
             self.bridge.stop_patrol()
             for p in self.procs:
                 try:
-                    os.killpg(os.getpgid(p.pid), signal.SIGINT)
+                    if p.poll() is None:
+                        os.killpg(os.getpgid(p.pid), signal.SIGINT)
                 except Exception:
                     pass
-            time.sleep(1.2)
+            if self.procs:
+                time.sleep(1.2)
             for p in self.procs:
                 try:
                     if p.poll() is None:
                         os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                    p.wait(timeout=1.0)
                 except Exception:
                     pass
             self.procs = []
+            if include_hw:
+                self._stop_all_hw_locked()
             subprocess.run(
                 ['bash', '-c', 'killall -9 gzserver gzclient async_slam_toolbox_node map_server amcl planner_server controller_server recoveries_server bt_navigator lifecycle_manager robot_state_publisher yard_mapper_driver face_greeter cat_wanderer waypoint_follower 2>/dev/null || true'],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -774,18 +922,19 @@ class ProcessController:
             env['DISPLAY'] = ':98'
             env['LIBGL_ALWAYS_SOFTWARE'] = '1'
         full_cmd = f'source /opt/ros/foxy/setup.bash && source {WS_DIR}/install/setup.bash && {cmd}'
-        p = subprocess.Popen(
-            ['bash', '-c', full_cmd],
-            env=env,
-            preexec_fn=os.setsid,
-            stdout=open('/tmp/yardbot_stack.log', 'a'),
-            stderr=subprocess.STDOUT,
-        )
+        with open('/tmp/yardbot_stack.log', 'a') as log_f:
+            p = subprocess.Popen(
+                ['bash', '-c', full_cmd],
+                env=env,
+                preexec_fn=os.setsid,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+            )
         self.procs.append(p)
         return p
 
     def start_mapping(self, auto_drive: bool = True):
-        self.stop_all()
+        self.stop_all(include_hw=(self.mode == 'sim'))
         with self.lock:
             with self.bridge.lock:
                 self.bridge.trail.clear()
@@ -819,10 +968,13 @@ class ProcessController:
         return False, f'保存失败（请确认 /map 话题有数据）：{(res.stderr or res.stdout)[-180:]}', safe
 
     def start_navigation(self, map_name: str):
+        map_name = safe_basename(str(map_name or ''))
+        if not map_name:
+            return False, '非法地图名称'
         map_yaml = os.path.join(MAPS_DIR, f'{map_name}.yaml')
         if not os.path.exists(map_yaml):
             return False, f'地图文件不存在：{map_name}.yaml'
-        self.stop_all()
+        self.stop_all(include_hw=(self.mode == 'sim'))
         with self.lock:
             self.active_map = map_name
             with self.bridge.lock:
@@ -850,25 +1002,22 @@ class ProcessController:
 
     def hw_status(self):
         out = {}
-        for k in ('camera', 'lidar', 'chassis'):
+        for k in HW_TARGETS:
             p = self.hw_procs.get(k)
             out[k] = (p is not None and p.poll() is None)
         return out
 
     def stop_hw(self, target: str):
-        p = self.hw_procs.pop(target, None)
-        if p and p.poll() is None:
-            try:
-                os.killpg(os.getpgid(p.pid), signal.SIGINT)
-                time.sleep(0.5)
-                if p.poll() is None:
-                    os.killpg(os.getpgid(p.pid), signal.SIGKILL)
-            except Exception:
-                pass
+        with self.lock:
+            p = self.hw_procs.pop(target, None)
+        if p is not None:
+            self._terminate_proc(p, wait_sec=0.5)
         self.bridge.add_event({'type': 'hardware', 'level': 'info', 'message': f'已停止硬件驱动：{target}', 'time': time.strftime('%H:%M:%S')})
         return True, f'已停止 {target} 驱动'
 
     def start_hw(self, target: str, cfg: dict):
+        if target not in HW_TARGETS:
+            return False, f'未知硬件类型: {target}'
         self.stop_hw(target)
         env = os.environ.copy()
         env['PYTHONNOUSERSITE'] = '1'
@@ -881,6 +1030,7 @@ class ProcessController:
             script = os.path.join(HW_DIR, 'camera_driver.py')
             cmd = f'python3 {script} --ros-args -p device:={dev} -p width:={w} -p height:={h} -p fps:={fps}'
             label = f'真实摄像头驱动 ({dev} {w}x{h}@{fps}fps)'
+            persisted = {'enabled': bool(cfg.get('enabled', True)), 'device': dev, 'width': w, 'height': h, 'fps': fps}
         elif target == 'lidar':
             brand = cfg.get('brand', 'rplidar')
             port = cfg.get('port', '/dev/ttyUSB0')
@@ -888,27 +1038,55 @@ class ProcessController:
             script = os.path.join(HW_DIR, 'lidar_driver.py')
             cmd = f'python3 {script} --brand {brand} --port {port} --baudrate {baud}'
             label = f'真实激光雷达驱动 ({brand} @ {port})'
-        elif target == 'chassis':
+            persisted = {'enabled': bool(cfg.get('enabled', True)), 'brand': brand, 'port': port, 'baudrate': baud}
+        else:
             proto = cfg.get('protocol', 'uart')
             port = cfg.get('port', '/dev/ttyTHS0')
             baud = int(cfg.get('baudrate', 115200))
             script = os.path.join(HW_DIR, 'chassis_driver.py')
             cmd = f'python3 {script} --ros-args -p protocol:={proto} -p port:={port} -p baudrate:={baud}'
             label = f'真实车身底盘驱动 ({proto} @ {port})'
-        else:
-            return False, f'未知硬件类型: {target}'
+            persisted = {'enabled': bool(cfg.get('enabled', True)), 'protocol': proto, 'port': port, 'baudrate': baud}
+
+        update_hw_target_config(target, persisted)
 
         full_cmd = f'source /opt/ros/foxy/setup.bash && source {WS_DIR}/install/setup.bash && {cmd}'
-        p = subprocess.Popen(
-            ['bash', '-c', full_cmd],
-            env=env,
-            preexec_fn=os.setsid,
-            stdout=open(f'/tmp/yardbot_hw_{target}.log', 'w'),
-            stderr=subprocess.STDOUT,
-        )
-        self.hw_procs[target] = p
+        with open(f'/tmp/yardbot_hw_{target}.log', 'w') as log_f:
+            p = subprocess.Popen(
+                ['bash', '-c', full_cmd],
+                env=env,
+                preexec_fn=os.setsid,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+            )
+        with self.lock:
+            self.hw_procs[target] = p
         self.bridge.add_event({'type': 'hardware', 'level': 'success', 'message': f'已启动 {label}', 'time': time.strftime('%H:%M:%S')})
         return True, f'已启动 {label}'
+
+    def bringup_all_hw(self, override_cfg: dict = None):
+        merged = load_hw_config()
+        explicit_targets = None
+        if isinstance(override_cfg, dict):
+            src = override_cfg.get('config') if isinstance(override_cfg.get('config'), dict) else override_cfg
+            for t in HW_TARGETS:
+                if isinstance(src.get(t), dict):
+                    merged[t].update({k: v for k, v in src[t].items() if k != 'target'})
+            if isinstance(override_cfg.get('targets'), list):
+                explicit_targets = [t for t in override_cfg['targets'] if t in HW_TARGETS]
+
+        targets = explicit_targets if explicit_targets is not None else [
+            t for t in HW_TARGETS if merged.get(t, {}).get('enabled', True)
+        ]
+        results = {}
+        all_ok = True
+        for t in targets:
+            ok, msg = self.start_hw(t, merged.get(t, {}))
+            results[t] = {'ok': ok, 'message': msg}
+            if not ok:
+                all_ok = False
+        summary = f'已一键启动 {len(targets)} 路硬件驱动（{", ".join(targets)}）' if targets else '当前配置无启用的硬件驱动'
+        return all_ok, results, summary
 
 
 def get_jetson_sysinfo():
@@ -969,14 +1147,17 @@ def list_saved_maps():
 
 
 def render_map_png(name: str):
-    ypath = os.path.join(MAPS_DIR, f'{name}.yaml')
+    safe_name = safe_basename(name)
+    if not safe_name or safe_name != name:
+        return None
+    ypath = os.path.join(MAPS_DIR, f'{safe_name}.yaml')
     if not os.path.exists(ypath):
         return None
     with open(ypath) as f:
         meta = yaml.safe_load(f)
-    pgm = meta.get('image', f'{name}.pgm')
+    pgm = meta.get('image', f'{safe_name}.pgm')
     if not os.path.isabs(pgm):
-        pgm = os.path.join(MAPS_DIR, pgm)
+        pgm = os.path.join(MAPS_DIR, os.path.basename(pgm))
     if not os.path.exists(pgm):
         return None
     raw = PILImage.open(pgm).convert('L')
@@ -1029,7 +1210,35 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
             return {}
         return json.loads(self.rfile.read(n).decode('utf-8'))
 
+    def _safe_send_error(self, exc: Exception, code: int = 500):
+        try:
+            self._send_json({'ok': False, 'error': str(exc)}, code)
+        except Exception:
+            pass
+
+    def do_HEAD(self):
+        try:
+            parsed = urllib.parse.urlparse(self.path)
+            ctype = 'application/json; charset=utf-8' if parsed.path.startswith('/api/') else 'text/html; charset=utf-8'
+            self.send_response(200)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', '0')
+            self.send_header('Cache-Control', 'no-cache')
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as e:
+            self._safe_send_error(e, 500)
+
     def do_GET(self):
+        try:
+            return self._handle_get()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as e:
+            self._safe_send_error(e, 500)
+
+    def _handle_get(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -1037,7 +1246,10 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
         if path in ('/', '/index.html'):
             return self._serve_static('index.html', 'text/html; charset=utf-8')
         if path.startswith('/static/'):
-            fname = os.path.basename(path)
+            raw_fname = urllib.parse.unquote(path[len('/static/'):])
+            fname = os.path.basename(raw_fname)
+            if not fname or fname != raw_fname:
+                return self._send_json({'ok': False, 'error': 'invalid static path'}, 400)
             ctype = 'application/javascript; charset=utf-8' if fname.endswith('.js') else 'text/css; charset=utf-8'
             return self._serve_static(fname, ctype)
 
@@ -1081,6 +1293,23 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
             data['running'] = PROC_CTRL.hw_status()
             return self._send_json(data)
 
+        if path == '/api/hardware/config':
+            return self._send_json({'ok': True, 'config': load_hw_config()})
+
+        if path.startswith('/api/hardware/logs/'):
+            raw_target = urllib.parse.unquote(path[len('/api/hardware/logs/'):]).strip('/')
+            target = os.path.basename(raw_target)
+            log_path = get_log_path(raw_target)
+            if not log_path:
+                return self._send_json({'ok': False, 'target': target, 'error': f'unsupported log target: {target}', 'lines': []}, 400)
+            qs = urllib.parse.parse_qs(parsed.query)
+            try:
+                max_lines = int(qs.get('lines', ['80'])[0])
+            except (TypeError, ValueError):
+                max_lines = 80
+            lines = read_tail_lines(log_path, max_lines=max_lines)
+            return self._send_json({'ok': True, 'target': target, 'lines': lines})
+
         if path == '/api/maps':
             return self._send_json({'active_map': PROC_CTRL.active_map, 'maps': list_saved_maps()})
 
@@ -1092,7 +1321,10 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
             return self._send_json({'error': 'waiting for live /map'}, 404)
 
         if path.startswith('/api/maps/') and path.endswith('.png'):
-            mname = urllib.parse.unquote(path[len('/api/maps/'):-4])
+            raw_mname = urllib.parse.unquote(path[len('/api/maps/'):-4])
+            mname = os.path.basename(raw_mname)
+            if not mname or mname in ('.', '..') or mname != raw_mname:
+                return self._send_json({'ok': False, 'error': 'invalid map name'}, 400)
             png = render_map_png(mname)
             if png:
                 return self._send_bytes(png, 'image/png')
@@ -1102,16 +1334,21 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
             return self._send_json({'faces': FACE_ENGINE.list_faces(), 'threshold': FACE_ENGINE.threshold, 'greet_enabled': FACE_ENGINE.greet_enabled})
 
         if path.startswith('/api/faces/image/'):
-            fname = os.path.basename(urllib.parse.unquote(path[len('/api/faces/image/'):]))
+            raw_fname = urllib.parse.unquote(path[len('/api/faces/image/'):])
+            fname = os.path.basename(raw_fname)
+            if not fname or fname in ('.', '..') or fname != raw_fname:
+                return self._send_json({'ok': False, 'error': 'invalid face image path'}, 400)
             fpath = os.path.join(FACES_DIR, fname)
             if os.path.exists(fpath):
-                return self._send_bytes(open(fpath, 'rb').read(), 'image/png')
+                with open(fpath, 'rb') as f:
+                    return self._send_bytes(f.read(), 'image/png')
             return self._send_json({'error': 'not found'}, 404)
 
         if path == '/api/routes':
             if os.path.exists(ROUTES_FILE):
                 try:
-                    return self._send_json(json.load(open(ROUTES_FILE, 'r', encoding='utf-8')))
+                    with open(ROUTES_FILE, 'r', encoding='utf-8') as f:
+                        return self._send_json(json.load(f))
                 except Exception:
                     pass
             return self._send_json({'routes': []})
@@ -1140,12 +1377,22 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
         self._send_json({'error': 'not found'}, 404)
 
     def do_POST(self):
+        try:
+            return self._handle_post()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as e:
+            self._safe_send_error(e, 500)
+
+    def _handle_post(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
             body = self._read_json()
         except Exception as e:
             return self._send_json({'ok': False, 'error': f'JSON parse error: {e}'}, 400)
+        if not isinstance(body, dict):
+            return self._send_json({'ok': False, 'error': 'JSON body must be an object'}, 400)
 
         if path == '/api/mode':
             mode = body.get('mode', 'sim')
@@ -1161,12 +1408,27 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
             PROC_CTRL.stop_all()
             return self._send_json({'ok': True, 'message': '已停止所有任务栈'})
 
+        if path == '/api/hardware/config':
+            if body.get('target') in HW_TARGETS:
+                saved = update_hw_target_config(body['target'], body)
+            else:
+                saved = save_hw_config(body)
+            return self._send_json({'ok': True, 'config': saved})
+
         if path == '/api/hardware/start':
             ok, msg = PROC_CTRL.start_hw(body.get('target', ''), body)
             return self._send_json({'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()})
 
         if path == '/api/hardware/stop':
             ok, msg = PROC_CTRL.stop_hw(body.get('target', ''))
+            return self._send_json({'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()})
+
+        if path == '/api/hardware/bringup_all':
+            ok, results, msg = PROC_CTRL.bringup_all_hw(body)
+            return self._send_json({'ok': ok, 'message': msg, 'results': results, 'running': PROC_CTRL.hw_status()})
+
+        if path == '/api/hardware/stop_all':
+            ok, msg = PROC_CTRL.stop_all_hw()
             return self._send_json({'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()})
 
         if path == '/api/mapping/start':
@@ -1182,7 +1444,7 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
             return self._send_json({'ok': True})
 
         if path == '/api/nav/start':
-            mname = body.get('map', PROC_CTRL.active_map)
+            mname = os.path.basename(str(body.get('map', PROC_CTRL.active_map)))
             ok, msg = PROC_CTRL.start_navigation(mname)
             return self._send_json({'ok': ok, 'message': msg})
 
@@ -1245,10 +1507,21 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
         self._send_json({'error': 'not found'}, 404)
 
     def do_DELETE(self):
+        try:
+            return self._handle_delete()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as e:
+            self._safe_send_error(e, 500)
+
+    def _handle_delete(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         if path.startswith('/api/faces/'):
-            key = urllib.parse.unquote(path[len('/api/faces/'):])
+            raw_key = urllib.parse.unquote(path[len('/api/faces/'):])
+            key = os.path.basename(raw_key)
+            if not key or key in ('.', '..') or key != raw_key:
+                return self._send_json({'ok': False, 'error': 'invalid face key'}, 400)
             ok = FACE_ENGINE.delete(key)
             if ok:
                 ROS_BRIDGE.add_event({'type': 'face', 'level': 'info', 'message': f'已从熟人底库移除：{key}', 'time': time.strftime('%H:%M:%S')})
@@ -1256,10 +1529,19 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
         self._send_json({'error': 'not found'}, 404)
 
     def _serve_static(self, fname: str, ctype: str):
-        fpath = os.path.join(STATIC_DIR, fname)
+        safe_name = os.path.basename(fname)
+        if not safe_name or safe_name in ('.', '..'):
+            return self._send_json({'ok': False, 'error': 'invalid static file'}, 400)
+        fpath = os.path.join(STATIC_DIR, safe_name)
         if not os.path.exists(fpath):
             return self._send_json({'error': 'file not found'}, 404)
-        self._send_bytes(open(fpath, 'rb').read(), ctype)
+        with open(fpath, 'rb') as f:
+            self._send_bytes(f.read(), ctype)
+
+
+class YardBotHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
 
 
 def main():
@@ -1273,11 +1555,17 @@ def main():
     spin_thread.start()
 
     port = int(os.environ.get('YARDBOT_PORT', '8080'))
-    httpd = ThreadingHTTPServer(('0.0.0.0', port), YardBotHTTPHandler)
+    httpd = YardBotHTTPServer(('0.0.0.0', port), YardBotHTTPHandler)
     print(f'[YardBot Console] HTTP server listening on http://0.0.0.0:{port}', flush=True)
 
     def shutdown_handler(sig, frame):
-        PROC_CTRL.stop_all()
+        PROC_CTRL.stop_all(include_hw=True)
+        if PROC_CTRL.xvfb_proc is not None and PROC_CTRL.xvfb_proc.poll() is None:
+            try:
+                PROC_CTRL.xvfb_proc.terminate()
+                PROC_CTRL.xvfb_proc.wait(timeout=1.0)
+            except Exception:
+                pass
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, shutdown_handler)
@@ -1286,6 +1574,7 @@ def main():
     try:
         httpd.serve_forever()
     finally:
+        PROC_CTRL.stop_all(include_hw=True)
         ROS_BRIDGE.destroy_node()
         rclpy.shutdown()
 
