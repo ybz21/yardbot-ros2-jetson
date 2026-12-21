@@ -352,6 +352,7 @@ class YardBotBridge(Node):
 
         # Robot & Map state
         self.robot_pose = {'x': 0.0, 'y': -3.4, 'yaw': 0.0}
+        self.cats = {}
         self.scan_points = []      # list of [x, y] in map/world frame (downsampled)
         self.global_plan = []      # list of [x, y] from /plan
         self.trail = deque(maxlen=400)
@@ -387,6 +388,8 @@ class YardBotBridge(Node):
         self.create_subscription(Image, '/front_camera/image_raw', self.cam_cb, sensor_qos)
         self.create_subscription(Image, '/camera/image_raw', self.cam_cb, sensor_qos)
         self.create_subscription(Imu, '/imu', self.imu_cb, sensor_qos)
+        for cname, clabel in (('cat_orange', '橘猫'), ('cat_calico', '三花猫'), ('cat_black', '小黑猫')):
+            self.create_subscription(Odometry, f'/{cname}/odom', lambda m, n=cname, l=clabel: self.cat_cb(n, l, m), 10)
 
         self.add_event({'type': 'system', 'level': 'info', 'message': 'YardBot Web ROS 2 桥接节点已启动', 'time': time.strftime('%H:%M:%S')})
 
@@ -465,6 +468,11 @@ class YardBotBridge(Node):
 
     def imu_cb(self, msg: Imu):
         self.ts_imu.append(time.time())
+
+    def cat_cb(self, name: str, label: str, msg: Odometry):
+        p = msg.pose.pose.position
+        with self.lock:
+            self.cats[name] = {'name': name, 'label': label, 'x': round(p.x, 2), 'y': round(p.y, 2)}
 
     def cam_cb(self, msg: Image):
         self.ts_cam.append(time.time())
@@ -942,6 +950,7 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
         if path == '/api/state':
             with ROS_BRIDGE.lock:
                 pose = dict(ROS_BRIDGE.robot_pose)
+                cats = list(ROS_BRIDGE.cats.values())
                 scan = list(ROS_BRIDGE.scan_points)
                 plan = list(ROS_BRIDGE.global_plan)
                 trail = list(ROS_BRIDGE.trail)
@@ -959,6 +968,7 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
                 'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode),
                 'sys': get_jetson_sysinfo(),
                 'robot_pose': pose,
+                'cats': cats,
                 'scan_points': scan,
                 'global_plan': plan,
                 'trail': trail,

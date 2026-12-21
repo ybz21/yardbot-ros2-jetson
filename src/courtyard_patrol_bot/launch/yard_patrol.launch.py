@@ -150,6 +150,13 @@ def generate_launch_description():
                     output='screen',
                     parameters=[{'use_sim_time': True, 'match_threshold': 0.70}],
                 ),
+                Node(
+                    package='courtyard_patrol_bot',
+                    executable='cat_wanderer',
+                    name='cat_wanderer',
+                    output='screen',
+                    parameters=[{'use_sim_time': True}],
+                ),
             ],
         ),
 

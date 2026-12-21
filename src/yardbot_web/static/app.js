@@ -311,6 +311,25 @@ function drawCanvas(canvas, showWaypoints) {
       ctx.stroke();
     }
 
+    // Wandering cats
+    if (appState.cats && appState.cats.length) {
+      const catColors = { cat_orange: '#f59e0b', cat_calico: '#f8fafc', cat_black: '#64748b' };
+      for (const cat of appState.cats) {
+        const [cx, cy] = worldToCanvas(cat.x, cat.y, canvas);
+        ctx.fillStyle = catColors[cat.name] || '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#111827';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = '#fef3c7';
+        ctx.font = 'bold 10px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(cat.label, cx, cy - 12);
+      }
+    }
+
     // LaserScan points
     if (appState.scan_points && appState.scan_points.length) {
       ctx.fillStyle = '#f85149';

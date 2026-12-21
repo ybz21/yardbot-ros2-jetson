@@ -31,6 +31,7 @@ setup(
             'yard_mapper_driver = courtyard_patrol_bot.yard_mapper_driver:main',
             'yard_patrol = courtyard_patrol_bot.yard_patrol:main',
             'face_greeter = courtyard_patrol_bot.face_greeter:main',
+            'cat_wanderer = courtyard_patrol_bot.cat_wanderer:main',
         ],
     },
 )
