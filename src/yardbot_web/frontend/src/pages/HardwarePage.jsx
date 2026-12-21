@@ -13,6 +13,8 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
   const [chassisProto, setChassisProto] = useState('uart');
   const [diffStatus, setDiffStatus] = useState('提示：不知道哪个口是雷达/底盘？先点 ①，再插上线，再点 ② 即可高亮标出！');
   const [diffResult, setDiffResult] = useState(null);
+  const [verifyResult, setVerifyResult] = useState(null);
+  const [verifying, setVerifying] = useState(false);
 
   const applyConfigObj = (cfg) => {
     if (!cfg) return;
@@ -119,6 +121,21 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
     showToast(ok ? '已复制 AI 硬件诊断包！直接粘贴给 Cursor / ChatGPT 即可帮你对接' : '复制失败');
   };
 
+  const verifyHardware = async () => {
+    setVerifying(true);
+    try {
+      const res = await apiRequest('/hardware/verify');
+      setVerifyResult(res);
+      if (res.ok === false && !Array.isArray(res.items)) {
+        showToast(res.error || '真机联调验收请求失败');
+      } else {
+        showToast(res.summary || '真机联调验收完成');
+      }
+    } finally {
+      setVerifying(false);
+    }
+  };
+
   const teleopPulse = (vx, wz) => {
     apiRequest('/teleop', 'POST', { vx, wz });
     setTimeout(() => apiRequest('/teleop', 'POST', { vx: 0, wz: 0 }), 650);
@@ -144,6 +161,9 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
           <div className="btn-row" style={{ marginBottom: 0 }}>
             <button className="btn btn-primary" onClick={() => sniffHardware(false)}>一键万能探测</button>
             <button className="btn btn-outline" onClick={autoApply}>自动填入推荐配置</button>
+            <button className="btn btn-verify" onClick={verifyHardware} disabled={verifying}>
+              {verifying ? '验收中...' : '✅ 联调验收'}
+            </button>
             <button className="btn btn-success" onClick={bringupAll}>一键启动全部真机驱动</button>
             <button className="btn btn-danger" onClick={stopAll}>全部停止</button>
           </div>
@@ -173,6 +193,70 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
                 )}
               </div>
             ))}
+          </div>
+        )}
+
+        {verifyResult && (
+          <div className="hw-verify-panel">
+            <div className="hw-verify-top">
+              <div className="hw-verify-title">
+                <span>✅ 真机联调验收报告</span>
+                {verifyResult.mode && <span className="mini-pill on">模式: {verifyResult.mode}</span>}
+                {verifyResult.summary && <span className="mono">{verifyResult.summary}</span>}
+              </div>
+              <div className="view-actions">
+                <button type="button" className="btn-sm" onClick={verifyHardware} disabled={verifying}>
+                  {verifying ? '复检中...' : '重新验收'}
+                </button>
+                <button type="button" className="btn-sm" onClick={() => setVerifyResult(null)}>收起</button>
+              </div>
+            </div>
+
+            <div className="hw-verify-readiness">
+              <div className={`hw-verify-summary-card ${verifyResult.ready_for_mapping ? 'ok' : 'warn'}`}>
+                <div className="hw-verify-card-hdr">
+                  <span>🗺️ 可建图状态</span>
+                  <span className={`status-badge ${verifyResult.ready_for_mapping ? 'ok' : 'warn'}`}>
+                    {verifyResult.ready_for_mapping ? '✅ 可建图' : '⚠️ 暂未就绪'}
+                  </span>
+                </div>
+                <div className="mono">
+                  {verifyResult.ready_for_mapping
+                    ? '激光雷达与里程计链路就绪，可直接进入「建图」页扫描院子。'
+                    : '请根据下方黄色待处理项完成驱动启动或设备检查。'}
+                </div>
+              </div>
+              <div className={`hw-verify-summary-card ${verifyResult.ready_for_navigation ? 'ok' : 'warn'}`}>
+                <div className="hw-verify-card-hdr">
+                  <span>🧭 可导航状态</span>
+                  <span className={`status-badge ${verifyResult.ready_for_navigation ? 'ok' : 'warn'}`}>
+                    {verifyResult.ready_for_navigation ? '✅ 可导航' : '⚠️ 暂未就绪'}
+                  </span>
+                </div>
+                <div className="mono">
+                  {verifyResult.ready_for_navigation
+                    ? 'Nav2 巡逻所需传感器与底盘链路均已通过，可开始自主导航。'
+                    : '请先确保建图地图、底盘、雷达与摄像头检查全部通过。'}
+                </div>
+              </div>
+            </div>
+
+            <div className="hw-verify-items">
+              {(verifyResult.items || []).map((item, idx) => (
+                <div className={`hw-verify-item ${item.ok ? 'ok' : 'warn'}`} key={item.id || idx}>
+                  <div className="hw-verify-item-hdr">
+                    <span className="hw-verify-item-name">{item.ok ? '✅' : '⚠️'} {item.name}</span>
+                    <span className={`status-badge ${item.ok ? 'ok' : 'warn'}`}>
+                      {item.ok ? '通过' : '待处理'}
+                    </span>
+                  </div>
+                  {item.detail && <div className="hw-verify-item-detail">{item.detail}</div>}
+                  {item.action_hint && (
+                    <div className="hw-verify-hint">下一步：{item.action_hint}</div>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>

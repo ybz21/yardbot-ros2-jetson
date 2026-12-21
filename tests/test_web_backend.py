@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
 """Unit tests for YardBot FastAPI Web Backend (src/yardbot_web/server.py)."""
 import importlib.util
+import io
 import json
 import os
 import py_compile
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
+import zipfile
 from unittest import mock
 
 from fastapi.testclient import TestClient
+import numpy as np
+from PIL import Image as PILImage
 
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -160,6 +165,12 @@ class TestWebBackendStaticChecks(unittest.TestCase):
             '/hardware/diff/baseline',
             '/hardware/diff/compare',
             '/hardware/ai_prompt',
+            '/hardware/verify',
+            'EVENT_SNAP_DIR',
+            'EVENT_SNAP_META',
+            'def save_event_snapshot(',
+            '/events/snapshots',
+            '/maps/{map_name:path}/export',
             'def stop_all_hw(',
             'def bringup_all_hw(',
             'os.path.basename',
@@ -465,6 +476,170 @@ class TestFastAPIEndpointsAndLifecycle(unittest.TestCase):
         self.assertEqual(ws_state['active_stack'], http_state['active_stack'])
         self.assertEqual(ws_state['tts_enabled'], http_state['tts_enabled'])
         self.assertEqual(ws_state['robot_pose'], http_state['robot_pose'])
+
+    def test_event_snapshots_album_ring_buffer_and_path_traversal(self):
+        # Initially empty
+        r = self.client.get('/api/v1/events/snapshots')
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()['ok'])
+        self.assertEqual(r.json()['snapshots'], [])
+
+        # Save 32 snapshots (mix of BGR ndarray and raw JPEG bytes) -> ring buffer keeps latest 30
+        bgr = np.zeros((48, 64, 3), dtype=np.uint8)
+        jpg_bytes = self.srv.make_placeholder_jpeg('snap')
+        created_files = []
+        for i in range(32):
+            evt = {
+                'type': 'familiar_greeting' if i % 2 == 0 else 'stranger_detected',
+                'level': 'success' if i % 2 == 0 else 'warn',
+                'name': '老王' if i % 2 == 0 else '',
+                'similarity': 0.88 if i % 2 == 0 else 0.12,
+                'message': f'evt-{i}',
+                'time': '12:00:00',
+            }
+            rec = self.srv.save_event_snapshot(evt, bgr if i % 2 == 0 else jpg_bytes)
+            self.assertIsNotNone(rec)
+            created_files.append(rec['file'])
+
+        r = self.client.get('/api/v1/events/snapshots')
+        self.assertEqual(r.status_code, 200)
+        snaps = r.json()['snapshots']
+        self.assertEqual(len(snaps), 30)
+        self.assertEqual(snaps[0]['message'], 'evt-31')
+        self.assertEqual(snaps[-1]['message'], 'evt-2')
+        for field in ('id', 'type', 'level', 'name', 'similarity', 'message', 'time', 'file', 'image_url'):
+            self.assertIn(field, snaps[0])
+        self.assertEqual(snaps[0]['image_url'], f"/api/v1/events/snapshots/{snaps[0]['file']}")
+
+        # Oldest 2 files were evicted from disk
+        self.assertFalse(os.path.exists(os.path.join(self.srv.EVENT_SNAP_DIR, created_files[0])))
+        self.assertFalse(os.path.exists(os.path.join(self.srv.EVENT_SNAP_DIR, created_files[1])))
+        self.assertTrue(os.path.isfile(os.path.join(self.srv.EVENT_SNAP_DIR, created_files[-1])))
+
+        # Fetch valid JPEG snapshot
+        r_img = self.client.get(snaps[0]['image_url'])
+        self.assertEqual(r_img.status_code, 200)
+        self.assertIn('image/jpeg', r_img.headers.get('content-type', ''))
+        self.assertGreater(len(r_img.content), 20)
+
+        # Missing snapshot -> 404
+        r_404 = self.client.get('/api/v1/events/snapshots/does_not_exist.jpg')
+        self.assertEqual(r_404.status_code, 404)
+
+        # Path traversal -> 400
+        for bad in ('..%2F..%2Fetc%2Fpasswd', 'sub%2Ffile.jpg', '..%5Csecret.jpg'):
+            r_bad = self.client.get(f'/api/v1/events/snapshots/{bad}')
+            self.assertEqual(r_bad.status_code, 400, f'Expected 400 for {bad}')
+
+        # Clear snapshots via DELETE
+        r_del = self.client.delete('/api/v1/events/snapshots')
+        self.assertEqual(r_del.status_code, 200)
+        self.assertEqual(r_del.json(), {'ok': True, 'snapshots': []})
+        self.assertFalse(os.path.exists(os.path.join(self.srv.EVENT_SNAP_DIR, created_files[-1])))
+
+    def _create_dummy_map(self, name: str):
+        pgm_path = os.path.join(self.srv.MAPS_DIR, f'{name}.pgm')
+        yaml_path = os.path.join(self.srv.MAPS_DIR, f'{name}.yaml')
+        png_path = os.path.join(self.srv.MAPS_DIR, f'{name}.png')
+        PILImage.new('L', (16, 16), 254).save(pgm_path)
+        PILImage.new('RGB', (16, 16), (242, 245, 248)).save(png_path)
+        with open(yaml_path, 'w', encoding='utf-8') as f:
+            f.write(f'image: {name}.pgm\nresolution: 0.05\norigin: [0.0, 0.0, 0.0]\n')
+        return pgm_path, yaml_path, png_path
+
+    def test_map_zip_export_and_safe_delete(self):
+        pgm_path, yaml_path, png_path = self._create_dummy_map('yard_test_map')
+
+        # Export ZIP
+        r_zip = self.client.get('/api/v1/maps/yard_test_map/export')
+        self.assertEqual(r_zip.status_code, 200)
+        self.assertEqual(r_zip.headers.get('content-type'), 'application/zip')
+        self.assertIn('attachment; filename="yard_test_map.zip"', r_zip.headers.get('content-disposition', ''))
+        with zipfile.ZipFile(io.BytesIO(r_zip.content), 'r') as zf:
+            names = set(zf.namelist())
+            self.assertEqual(names, {'yard_test_map.pgm', 'yard_test_map.yaml', 'yard_test_map.png'})
+            self.assertGreater(len(zf.read('yard_test_map.png')), 20)
+
+        # Export missing map -> 404; path traversal -> 400
+        self.assertEqual(self.client.get('/api/v1/maps/nonexistent_map/export').status_code, 404)
+        self.assertEqual(self.client.get('/api/v1/maps/..%2F..%2Fetc%2Fpasswd/export').status_code, 400)
+
+        # Delete blocked while navigating with active map -> 400
+        self.srv.PROC_CTRL.active_stack = 'navigation'
+        self.srv.PROC_CTRL.active_map = 'yard_test_map'
+        r_blocked = self.client.delete('/api/v1/maps/yard_test_map')
+        self.assertEqual(r_blocked.status_code, 400)
+        self.assertFalse(r_blocked.json()['ok'])
+        self.assertTrue(os.path.isfile(yaml_path))
+
+        # Delete path traversal -> 400; missing -> 404
+        self.assertEqual(self.client.delete('/api/v1/maps/..%2F..%2Fetc%2Fpasswd').status_code, 400)
+        self.assertEqual(self.client.delete('/api/v1/maps/no_such_map').status_code, 404)
+
+        # Stop navigation -> delete succeeds and cleans .pgm/.yaml/.png
+        self.srv.PROC_CTRL.active_stack = 'idle'
+        r_del = self.client.delete('/api/v1/maps/yard_test_map')
+        self.assertEqual(r_del.status_code, 200)
+        self.assertTrue(r_del.json()['ok'])
+        self.assertEqual([m['name'] for m in r_del.json()['maps']], [])
+        self.assertFalse(os.path.exists(pgm_path))
+        self.assertFalse(os.path.exists(yaml_path))
+        self.assertFalse(os.path.exists(png_path))
+
+    def test_hardware_verify_endpoint(self):
+        # Case 1: nothing online
+        r0 = self.client.get('/api/v1/hardware/verify')
+        self.assertEqual(r0.status_code, 200)
+        d0 = r0.json()
+        self.assertTrue(d0['ok'])
+        self.assertEqual(d0['mode'], 'sim')
+        self.assertFalse(d0['ready_for_mapping'])
+        self.assertFalse(d0['ready_for_navigation'])
+        self.assertIsInstance(d0['summary'], str)
+        self.assertTrue(d0['summary'])
+        ids = {item['id'] for item in d0['items']}
+        self.assertEqual(ids, {'scan', 'odom', 'camera', 'nav2', 'drivers'})
+        for item in d0['items']:
+            for k in ('id', 'name', 'ok', 'detail', 'action_hint'):
+                self.assertIn(k, item)
+            self.assertFalse(item['ok'])
+
+        # Case 2: scan + odom online -> ready_for_mapping True, ready_for_navigation False
+        now = time.time()
+        self.bridge.ts_scan = [now - 0.2, now - 0.1, now]
+        self.bridge.ts_odom = [now - 0.2, now - 0.1, now]
+        self.bridge.ts_cam = []
+        self.bridge.scan_beams = 360
+        self.bridge._hz = lambda dq: 10.0 if len(dq) >= 2 else 0.0
+        self.bridge.plan_client = mock.MagicMock()
+        self.bridge.plan_client.server_is_ready.return_value = False
+        self.bridge.follow_client = mock.MagicMock()
+        self.bridge.follow_client.server_is_ready.return_value = False
+
+        r1 = self.client.get('/api/v1/hardware/verify')
+        self.assertEqual(r1.status_code, 200)
+        d1 = r1.json()
+        self.assertTrue(d1['ready_for_mapping'])
+        self.assertFalse(d1['ready_for_navigation'])
+
+        # Case 3: Nav2 ready + camera + all 3 drivers running in real mode
+        self.srv.PROC_CTRL.mode = 'real'
+        self.bridge.ts_cam = [now - 0.2, now - 0.1, now]
+        self.bridge.cam_res = '640x480'
+        self.bridge.plan_client.server_is_ready.return_value = True
+        self.bridge.follow_client.server_is_ready.return_value = True
+        self.srv.PROC_CTRL.hw_procs = {
+            'camera': _DummyProc(pid=70001),
+            'lidar': _DummyProc(pid=70002),
+            'chassis': _DummyProc(pid=70003),
+        }
+        r2 = self.client.get('/api/v1/hardware/verify')
+        self.assertEqual(r2.status_code, 200)
+        d2 = r2.json()
+        self.assertEqual(d2['mode'], 'real')
+        self.assertTrue(d2['ready_for_mapping'])
+        self.assertTrue(d2['ready_for_navigation'])
+        self.assertTrue(all(item['ok'] for item in d2['items']))
 
 
 if __name__ == '__main__':
