@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import MapCanvas from '../components/MapCanvas.jsx';
+import MjpegStream from '../components/MjpegStream.jsx';
 import { apiRequest, apiUrl } from '../api.js';
 
 export default function MappingPage({
@@ -19,12 +20,6 @@ export default function MappingPage({
   const [autoDrive, setAutoDrive] = useState(true);
   const [saveName, setSaveName] = useState('courtyard_custom');
   const [keyHint, setKeyHint] = useState('键盘: W/A/S/D · Space 急停');
-  const [feedTick, setFeedTick] = useState(Date.now());
-
-  useEffect(() => {
-    const t = setInterval(() => setFeedTick(Date.now()), 750);
-    return () => clearInterval(t);
-  }, []);
 
   const sendTeleop = (vx, wz) => apiRequest('/teleop', 'POST', { vx, wz });
 
@@ -134,7 +129,14 @@ export default function MappingPage({
                   <a className="btn-sm link-btn" href="#/view/gazebo" target="_blank" rel="noreferrer">↗ 新页</a>
                 </div>
               </div>
-              <img className="feed-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${feedTick}`} alt="Gazebo 3D View" onClick={() => onZoomView?.('gazebo')} style={{ cursor: 'zoom-in' }} />
+              <MjpegStream
+                className="feed-img"
+                src={apiUrl('/stream/gazebo')}
+                alt="Gazebo 3D View"
+                onClick={() => onZoomView?.('gazebo')}
+                style={{ cursor: 'zoom-in' }}
+                fallbackText="Gazebo 3D 连续流未就绪（请先启动仿真任务）"
+              />
             </div>
           )}
           <div className="feed-card">
@@ -145,7 +147,14 @@ export default function MappingPage({
                 <a className="btn-sm link-btn" href="#/view/camera" target="_blank" rel="noreferrer">↗ 新页</a>
               </div>
             </div>
-            <img className="feed-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${feedTick}`} alt="Robot Camera View" onClick={() => onZoomView?.('camera')} style={{ cursor: 'zoom-in' }} />
+            <MjpegStream
+              className="feed-img"
+              src={apiUrl('/stream/camera')}
+              alt="Robot Camera View"
+              onClick={() => onZoomView?.('camera')}
+              style={{ cursor: 'zoom-in' }}
+              fallbackText="前置摄像头视频流未就绪（请先启动仿真或摄像头驱动）"
+            />
           </div>
         </div>
       </div>

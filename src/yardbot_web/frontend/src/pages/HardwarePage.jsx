@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import MjpegStream from '../components/MjpegStream.jsx';
 import { apiRequest, apiUrl, copyToClipboard } from '../api.js';
 
 export default function HardwarePage({ onOpenLogs, showToast }) {
@@ -12,7 +13,6 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
   const [chassisProto, setChassisProto] = useState('uart');
   const [diffStatus, setDiffStatus] = useState('提示：不知道哪个口是雷达/底盘？先点 ①，再插上线，再点 ② 即可高亮标出！');
   const [diffResult, setDiffResult] = useState(null);
-  const [camTick, setCamTick] = useState(Date.now());
 
   const applyConfigObj = (cfg) => {
     if (!cfg) return;
@@ -44,8 +44,6 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
       if (d?.config) applyConfigObj(d.config);
     });
     sniffHardware(true);
-    const t = setInterval(() => setCamTick(Date.now()), 700);
-    return () => clearInterval(t);
   }, []);
 
   const getFormPayload = () => {
@@ -208,8 +206,13 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
             <button className="btn btn-outline" onClick={() => onOpenLogs('camera')}>查看日志</button>
           </div>
           <div style={{ marginTop: 10 }}>
-            <div className="mono" style={{ marginBottom: 4 }}>实时摄像头画面（支持真机 / 仿真自动切换，含人脸识别框）</div>
-            <img className="cam-view" src={`${apiUrl('/camera/snapshot.jpg')}?t=${camTick}`} alt="Live Camera Feed" />
+            <div className="mono" style={{ marginBottom: 4 }}>实时摄像头画面（MJPEG 连续流，支持真机 / 仿真自动切换，含人脸识别框）</div>
+            <MjpegStream
+              className="cam-view"
+              src={apiUrl('/stream/camera')}
+              alt="Live Camera Feed"
+              fallbackText="摄像头视频流未就绪（请点击上方「启动摄像头驱动」）"
+            />
           </div>
         </div>
 
