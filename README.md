@@ -70,6 +70,9 @@ yardbot-ros2-jetson/
 │   ├── courtyard_map.pgm / .yaml / .png
 │   └── slam_map.pgm / .yaml / .png
 ├── docs/                              # 文档、技术路线图、性能数据与效果截图
+│   ├── INTEGRATION_GUIDE.md           # 系统集成文档（真机摄像头/雷达/底盘对接与联调验收）
+│   ├── REAL_HARDWARE_GUIDE.md         # Sim-to-Real 硬件选型 BOM 与动态避障指南
+│   ├── prototype.html                 # 单文件可交互 4 标签页 Web UI 产品原型
 │   ├── nav_avoidance_roadmap.html     # 导航避障全景图源码
 │   ├── nav_avoidance_roadmap.png      # 导航避障全景图高清渲染图
 │   ├── benchmarks/                    # Jetson 实测资源消耗汇总 JSON
