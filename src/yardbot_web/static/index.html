@@ -7,6 +7,12 @@
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
+  <!-- Disconnect / Auto-Reconnect Banner -->
+  <div id="disconnect-banner" class="disconnect-banner hidden" role="alert">
+    <span class="disconnect-dot"></span>
+    <span id="disconnect-banner-text">与 Jetson 控制台连接中断，正在自动重连...</span>
+  </div>
+
   <!-- Top Header -->
   <header class="topbar">
     <div class="brand">
@@ -41,6 +47,17 @@
     <button class="tab-btn" data-tab="hardware" onclick="switchTab('hardware')">4. 真实硬件接入（嗅探 · 实时相机）</button>
     <div class="stack-badge" id="stack-badge">当前状态：待机</div>
   </nav>
+
+  <!-- Simulation Boot Progress Banner -->
+  <section id="sim-boot-banner" class="sim-boot-banner hidden">
+    <div class="sim-boot-top">
+      <span id="sim-boot-title">正在初始化 Gazebo 仿真环境...</span>
+      <span class="mono" id="sim-boot-countdown">预计剩余 25s</span>
+    </div>
+    <div class="sim-boot-track">
+      <div id="sim-boot-bar-fill" class="sim-boot-bar-fill"></div>
+    </div>
+  </section>
 
   <!-- TAB 1: MAPPING -->
   <main id="tab-mapping" class="tab-panel active">
@@ -88,7 +105,10 @@
         </div>
 
         <div class="panel">
-          <div class="panel-hdr"><span>手动遥控（发布 /cmd_vel）</span></div>
+          <div class="panel-hdr">
+            <span>手动遥控（发布 /cmd_vel）</span>
+            <span class="mono" id="teleop-key-hint">键盘: W/A/S/D · Space 急停</span>
+          </div>
           <div class="teleop-grid">
             <div></div>
             <button class="btn btn-outline" onmousedown="teleop(0.45,0)" onmouseup="teleop(0,0)" onclick="teleopPulse(0.45,0)">▲ 前进</button>
@@ -153,6 +173,16 @@
             <button class="btn btn-outline" onclick="loadPresetRoute()">载入推荐院子路线</button>
             <button class="btn btn-outline" onclick="undoWaypoint()">撤销一点</button>
             <button class="btn btn-outline" onclick="clearWaypoints()">清空</button>
+          </div>
+          <div class="route-persist">
+            <div class="form-row" style="margin-bottom:6px;">
+              <input type="text" id="input-route-name" placeholder="输入路线名称（如：日常巡逻）" />
+              <button class="btn btn-outline" onclick="saveCurrentRoute()">保存路线</button>
+            </div>
+            <div class="form-row">
+              <select id="select-saved-route"><option value="">暂无已存路线</option></select>
+              <button class="btn btn-outline" onclick="loadSavedRoute()">加载已存路线</button>
+            </div>
           </div>
           <div class="toggle-row">
             <label class="check-row"><input type="checkbox" id="chk-greet" checked onchange="updateFaceConfig()" /> <span>遇熟人主动打招呼</span></label>
@@ -230,7 +260,11 @@
     <div class="panel" style="margin-bottom:14px;">
       <div class="panel-hdr">
         <span>真实硬件接入中心（预留 3 大标准驱动入口：摄像头 · 激光雷达 · 车身控制）</span>
-        <button class="btn btn-primary" onclick="sniffHardware()">一键嗅探全部硬件设备</button>
+        <div class="btn-row" style="margin-bottom:0;">
+          <button class="btn btn-primary" onclick="sniffHardware()">一键嗅探全部硬件设备</button>
+          <button class="btn btn-success" onclick="bringupAllHw()">一键启动全部真机驱动</button>
+          <button class="btn btn-danger" onclick="stopAllHw()">全部停止</button>
+        </div>
       </div>
       <p class="mono">插入 USB 摄像头、串口激光雷达或底盘串口/CAN 后点击「一键嗅探」，即可查看设备列表、启动对应 ROS 2 驱动，并直接切到顶部「物理世界 (真机)」执行建图与 Nav2 避障巡逻。</p>
     </div>
@@ -253,6 +287,7 @@
         <div class="btn-row">
           <button class="btn btn-success" onclick="startHw('camera')">启动摄像头驱动</button>
           <button class="btn btn-outline" onclick="stopHw('camera')">停止</button>
+          <button class="btn btn-outline" onclick="openHwLogs('camera')">查看日志</button>
         </div>
         <div style="margin-top:10px;">
           <div class="mono" style="margin-bottom:4px;">实时摄像头画面（支持真机 / 仿真自动切换，含人脸识别框）</div>
@@ -284,6 +319,7 @@
         <div class="btn-row">
           <button class="btn btn-success" onclick="startHw('lidar')">启动雷达驱动</button>
           <button class="btn btn-outline" onclick="stopHw('lidar')">停止</button>
+          <button class="btn btn-outline" onclick="openHwLogs('lidar')">查看日志</button>
         </div>
         <p class="mono" style="margin-top:10px;line-height:1.5;">驱动代码位置：<code>src/hardware_drivers/lidar_driver.py</code><br/>自动识别 CP210x / CH340 / FTDI 芯片，发布标准 <code>/scan</code>（frame: <code>laser_link</code>）。</p>
       </div>
@@ -306,6 +342,7 @@
         <div class="btn-row">
           <button class="btn btn-success" onclick="startHw('chassis')">启动底盘驱动</button>
           <button class="btn btn-outline" onclick="stopHw('chassis')">停止</button>
+          <button class="btn btn-outline" onclick="openHwLogs('chassis')">查看日志</button>
         </div>
         <div class="btn-row" style="margin-top:8px;">
           <button class="btn btn-outline" onclick="teleopPulse(0.25, 0)">点动前进</button>
@@ -315,7 +352,36 @@
         <p class="mono" style="margin-top:10px;line-height:1.5;">驱动代码位置：<code>src/hardware_drivers/chassis_driver.py</code><br/>已预留 STM32/CAN 协议编码钩子 <code>encode_uart_frame()</code>，自动发布 <code>/odom</code> 与 TF。</p>
       </div>
     </div>
+
+    <div id="hw-perm-banner" class="hw-perm-banner hidden">
+      <div class="hw-perm-info">
+        <b>检测到部分硬件设备无读取权限（readable = false）：</b>
+        <span id="hw-perm-devices" class="mono"></span>
+        <div class="hw-perm-cmd-row">
+          <span class="mono">修复权限命令：</span>
+          <code id="hw-perm-cmd">sudo usermod -aG dialout,video $USER</code>
+          <button class="btn btn-outline btn-sm" onclick="copyPermCmd()">一键复制</button>
+        </div>
+      </div>
+    </div>
   </main>
+
+  <!-- Hardware Driver Logs Modal -->
+  <div id="hw-log-modal" class="modal-overlay hidden" onclick="onHwLogBackdropClick(event)">
+    <div class="modal-dialog" role="dialog" aria-modal="true">
+      <div class="modal-hdr">
+        <div>
+          <span id="hw-log-title">驱动日志（最新 80 行）</span>
+          <span id="hw-log-meta" class="mono" style="margin-left:10px;"></span>
+        </div>
+        <div class="btn-row" style="margin-bottom:0;">
+          <button class="btn btn-outline btn-sm" onclick="refreshHwLogs()">刷新</button>
+          <button class="btn btn-danger btn-sm" onclick="closeHwLogs()">关闭</button>
+        </div>
+      </div>
+      <pre id="hw-log-content" class="log-viewer">加载中...</pre>
+    </div>
+  </div>
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/app.js"></script>
