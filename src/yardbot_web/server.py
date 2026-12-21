@@ -358,6 +358,7 @@ class YardBotBridge(Node):
         self.trail = deque(maxlen=400)
         self.live_map_png = None
         self.live_map_meta = None
+        self.map_stats = {'updates': 0, 'width': 0, 'height': 0, 'explored_m2': 0.0, 'occupied_cells': 0}
         self.latest_raw_bgr = None
         self.latest_ann_jpg = None
         self.events = deque(maxlen=80)
@@ -416,9 +417,15 @@ class YardBotBridge(Node):
         arr = np.array(msg.data, dtype=np.int16).reshape((h, w))
         # Flip vertically so row 0 is North (top) matching PGM convention
         arr = np.flipud(arr)
-        rgb = np.full((h, w, 3), (120, 134, 148), dtype=np.uint8)
-        rgb[arr == 0] = (242, 245, 248)
-        rgb[arr >= 50] = (20, 26, 36)
+        free_cnt = int(np.count_nonzero(arr == 0))
+        occ_cnt = int(np.count_nonzero(arr >= 50))
+        res = float(msg.info.resolution)
+        explored_m2 = round((free_cnt + occ_cnt) * res * res, 1)
+
+        # RViz2-style high-contrast map palette (dark slate unknown, crisp white free, deep charcoal walls)
+        rgb = np.full((h, w, 3), (38, 46, 58), dtype=np.uint8)
+        rgb[arr == 0] = (232, 238, 244)
+        rgb[arr >= 50] = (14, 18, 26)
         buf = io.BytesIO()
         PILImage.fromarray(rgb).save(buf, format='PNG')
         with self.lock:
@@ -426,8 +433,15 @@ class YardBotBridge(Node):
             self.live_map_meta = {
                 'width': w,
                 'height': h,
-                'resolution': float(msg.info.resolution),
+                'resolution': res,
                 'origin': [float(msg.info.origin.position.x), float(msg.info.origin.position.y), 0.0],
+            }
+            self.map_stats = {
+                'updates': self.map_stats.get('updates', 0) + 1,
+                'width': w,
+                'height': h,
+                'explored_m2': explored_m2,
+                'occupied_cells': occ_cnt,
             }
 
     def scan_cb(self, msg: LaserScan):
@@ -765,7 +779,12 @@ class ProcessController:
         with self.lock:
             with self.bridge.lock:
                 self.bridge.trail.clear()
+                self.bridge.cats.clear()
+                self.bridge.scan_points = []
+                self.bridge.global_plan = []
                 self.bridge.live_map_png = None
+                self.bridge.live_map_meta = None
+                self.bridge.map_stats = {'updates': 0, 'width': 0, 'height': 0, 'explored_m2': 0.0, 'occupied_cells': 0}
             if self.mode == 'sim':
                 drv = 'true' if auto_drive else 'false'
                 self._spawn(f'ros2 launch courtyard_patrol_bot yard_mapping.launch.py gui:=false driver:={drv}', use_xvfb=True)
@@ -798,6 +817,9 @@ class ProcessController:
             self.active_map = map_name
             with self.bridge.lock:
                 self.bridge.trail.clear()
+                self.bridge.cats.clear()
+                self.bridge.scan_points = []
+                self.bridge.global_plan = []
             if self.mode == 'sim':
                 # Note: face recognition runs natively inside YardBotBridge so we disable duplicate face_greeter
                 self._spawn(
@@ -956,6 +978,7 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
                 plan = list(ROS_BRIDGE.global_plan)
                 trail = list(ROS_BRIDGE.trail)
                 live_meta = ROS_BRIDGE.live_map_meta
+                map_stats = dict(ROS_BRIDGE.map_stats)
                 evts = list(ROS_BRIDGE.events)[:25]
             return self._send_json({
                 'mode': PROC_CTRL.mode,
@@ -974,6 +997,7 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
                 'global_plan': plan,
                 'trail': trail,
                 'live_map_meta': live_meta,
+                'map_stats': map_stats,
                 'events': evts,
             })
 
@@ -988,10 +1012,7 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
                 png = ROS_BRIDGE.live_map_png
             if png:
                 return self._send_bytes(png, 'image/png')
-            png = render_map_png(PROC_CTRL.active_map)
-            if png:
-                return self._send_bytes(png, 'image/png')
-            return self._send_json({'error': 'no map'}, 404)
+            return self._send_json({'error': 'waiting for live /map'}, 404)
 
         if path.startswith('/api/maps/') and path.endswith('.png'):
             mname = urllib.parse.unquote(path[len('/api/maps/'):-4])

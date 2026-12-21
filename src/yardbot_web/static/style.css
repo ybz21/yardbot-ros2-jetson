@@ -87,6 +87,18 @@ body {
   padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid #1f2e45;
 }
 
+/* SLAM RViz2-style status bar */
+.slam-status-bar {
+  display: grid; grid-template-columns: 1.8fr 1fr 1fr 0.9fr 0.9fr; gap: 8px;
+  margin-bottom: 10px;
+}
+.slam-stat {
+  background: #0d1522; border: 1px solid #22324a; border-radius: 7px;
+  padding: 6px 10px; display: flex; flex-direction: column; gap: 2px;
+}
+.slam-stat .k { font-size: 11px; color: #7f94b0; }
+.slam-stat b { font-size: 13px; color: #56d364; font-family: "Noto Sans Mono CJK SC", monospace; }
+
 /* Canvas */
 .canvas-wrap {
   background: #0b1019; border: 1px solid #23324a; border-radius: 8px;

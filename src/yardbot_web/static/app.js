@@ -1,7 +1,10 @@
 let appState = null;
 let mapsCatalog = [];
-let mapImg = new Image();
-let mapMeta = { width: 239, height: 199, resolution: 0.05, origin: [-5.97, -4.97, 0] };
+let savedMapImg = new Image();
+let liveMapImg = new Image();
+let liveMapLoaded = false;
+let savedMapMeta = { width: 239, height: 199, resolution: 0.05, origin: [-5.97, -4.97, 0] };
+let liveMapMeta = null;
 let waypoints = [];
 let uploadBase64 = '';
 let lastMapRefresh = 0;
@@ -70,6 +73,16 @@ async function stopAllStacks() {
 
 async function startMapping() {
   const autoDrive = document.getElementById('chk-auto-map').checked;
+  liveMapLoaded = false;
+  liveMapMeta = null;
+  liveMapImg = new Image();
+  liveMapImg.onload = () => { liveMapLoaded = true; drawAllCanvases(); };
+  document.getElementById('slam-phase').textContent = '启动中（加载 Gazebo + slam_toolbox，约 20s）...';
+  document.getElementById('slam-area').textContent = '0.0 m²';
+  document.getElementById('slam-dim').textContent = '-- × --';
+  document.getElementById('slam-occ').textContent = '0';
+  document.getElementById('slam-upd').textContent = '0 次';
+  drawAllCanvases();
   const res = await api('/api/mapping/start', 'POST', { auto_drive: autoDrive });
   showToast(res.message || '建图已启动');
   pollState();
@@ -115,8 +128,8 @@ async function refreshMaps() {
 function selectMapForPreview(name) {
   const found = mapsCatalog.find(m => m.name === name);
   if (found) {
-    mapMeta = { width: found.width, height: found.height, resolution: found.resolution, origin: found.origin };
-    mapImg.src = `/api/maps/${encodeURIComponent(name)}.png?t=${Date.now()}`;
+    savedMapMeta = { width: found.width, height: found.height, resolution: found.resolution, origin: found.origin };
+    savedMapImg.src = `/api/maps/${encodeURIComponent(name)}.png?t=${Date.now()}`;
   }
 }
 
@@ -246,54 +259,101 @@ async function deleteFace(key) {
 }
 
 // Coordinate conversion between world (x,y) and canvas (cx,cy)
-function getTransform(canvas) {
-  const pad = 24;
-  const mw = Math.max(1, mapMeta.width);
-  const mh = Math.max(1, mapMeta.height);
+function getTransform(canvas, meta) {
+  const pad = 28;
+  const mw = Math.max(1, meta.width);
+  const mh = Math.max(1, meta.height);
   const scale = Math.min((canvas.width - pad * 2) / mw, (canvas.height - pad * 2) / mh);
   const ox = (canvas.width - mw * scale) / 2;
   const oy = (canvas.height - mh * scale) / 2;
   return { scale, ox, oy, mw, mh };
 }
 
-function worldToCanvas(wx, wy, canvas) {
-  const { scale, ox, oy, mh } = getTransform(canvas);
-  const px = (wx - mapMeta.origin[0]) / mapMeta.resolution;
-  const py = mh - (wy - mapMeta.origin[1]) / mapMeta.resolution;
+function worldToCanvas(wx, wy, canvas, meta) {
+  const { scale, ox, oy, mh } = getTransform(canvas, meta);
+  const px = (wx - meta.origin[0]) / meta.resolution;
+  const py = mh - (wy - meta.origin[1]) / meta.resolution;
   return [ox + px * scale, oy + py * scale];
 }
 
-function canvasToWorld(cx, cy, canvas) {
-  const { scale, ox, oy, mh } = getTransform(canvas);
+function canvasToWorld(cx, cy, canvas, meta) {
+  const { scale, ox, oy, mh } = getTransform(canvas, meta);
   const px = (cx - ox) / scale;
   const py = (cy - oy) / scale;
-  const wx = mapMeta.origin[0] + px * mapMeta.resolution;
-  const wy = mapMeta.origin[1] + (mh - py) * mapMeta.resolution;
+  const wx = meta.origin[0] + px * meta.resolution;
+  const wy = meta.origin[1] + (mh - py) * meta.resolution;
   return [Number(wx.toFixed(2)), Number(wy.toFixed(2))];
+}
+
+function drawRvizGrid(ctx, canvas, meta) {
+  // Draw RViz2-style 1m metric grid and Origin (0,0) X/Y axes
+  const stepPx = (1.0 / meta.resolution) * getTransform(canvas, meta).scale;
+  if (stepPx >= 12) {
+    ctx.strokeStyle = 'rgba(95, 118, 150, 0.22)';
+    ctx.lineWidth = 1;
+    const [gx0, gy0] = worldToCanvas(0, 0, canvas, meta);
+    for (let x = gx0 % stepPx; x < canvas.width; x += stepPx) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+    }
+    for (let y = gy0 % stepPx; y < canvas.height; y += stepPx) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+    }
+    // Origin axes (Red +X, Green +Y)
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#f85149';
+    ctx.beginPath(); ctx.moveTo(gx0, gy0); ctx.lineTo(gx0 + 26, gy0); ctx.stroke();
+    ctx.strokeStyle = '#3fb950';
+    ctx.beginPath(); ctx.moveTo(gx0, gy0); ctx.lineTo(gx0, gy0 - 26); ctx.stroke();
+  }
 }
 
 function drawCanvas(canvas, showWaypoints) {
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#0b1019';
+  ctx.fillStyle = '#151b26';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const { scale, ox, oy, mw, mh } = getTransform(canvas);
-  if (mapImg.complete && mapImg.naturalWidth > 0) {
+  const isMappingMode = !showWaypoints && appState && appState.active_stack === 'mapping';
+  const useLive = isMappingMode && liveMapMeta && liveMapLoaded;
+  const meta = isMappingMode ? (liveMapMeta || { width: 240, height: 200, resolution: 0.05, origin: [-6.0, -5.0, 0] }) : savedMapMeta;
+  const imgObj = isMappingMode ? (useLive ? liveMapImg : null) : savedMapImg;
+
+  const { scale, ox, oy, mw, mh } = getTransform(canvas, meta);
+  if (imgObj && imgObj.complete && imgObj.naturalWidth > 0) {
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(mapImg, ox, oy, mw * scale, mh * scale);
+    ctx.drawImage(imgObj, ox, oy, mw * scale, mh * scale);
   }
-  ctx.strokeStyle = '#2d4668';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(ox, oy, mw * scale, mh * scale);
+
+  drawRvizGrid(ctx, canvas, meta);
+
+  if (imgObj && imgObj.complete && imgObj.naturalWidth > 0) {
+    ctx.strokeStyle = isMappingMode ? '#3fb950' : '#2d4668';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(ox, oy, mw * scale, mh * scale);
+  }
+
+  if (isMappingMode && !useLive) {
+    ctx.fillStyle = 'rgba(13, 19, 32, 0.78)';
+    ctx.fillRect(canvas.width / 2 - 220, canvas.height / 2 - 36, 440, 72);
+    ctx.strokeStyle = '#58a6ff';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(canvas.width / 2 - 220, canvas.height / 2 - 36, 440, 72);
+    ctx.fillStyle = '#79c0ff';
+    ctx.font = 'bold 15px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('正在初始化 Gazebo + slam_toolbox 实时建图...', canvas.width / 2, canvas.height / 2 - 6);
+    ctx.fillStyle = '#9eb0c7';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('等待激光雷达 /scan 首帧数据到达后自动实时绘制地图', canvas.width / 2, canvas.height / 2 + 18);
+  }
 
   if (appState) {
     // Trail
     if (appState.trail && appState.trail.length > 1) {
       ctx.strokeStyle = '#3fb950';
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
       appState.trail.forEach((pt, i) => {
-        const [x, y] = worldToCanvas(pt[0], pt[1], canvas);
+        const [x, y] = worldToCanvas(pt[0], pt[1], canvas, meta);
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       });
       ctx.stroke();
@@ -305,17 +365,17 @@ function drawCanvas(canvas, showWaypoints) {
       ctx.lineWidth = 3;
       ctx.beginPath();
       appState.global_plan.forEach((pt, i) => {
-        const [x, y] = worldToCanvas(pt[0], pt[1], canvas);
+        const [x, y] = worldToCanvas(pt[0], pt[1], canvas, meta);
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       });
       ctx.stroke();
     }
 
-    // Wandering cats
-    if (appState.cats && appState.cats.length) {
+    // Wandering cats (only in navigation mode)
+    if (showWaypoints && appState.cats && appState.cats.length) {
       const catColors = { cat_orange: '#f59e0b', cat_calico: '#f8fafc', cat_black: '#64748b' };
       for (const cat of appState.cats) {
-        const [cx, cy] = worldToCanvas(cat.x, cat.y, canvas);
+        const [cx, cy] = worldToCanvas(cat.x, cat.y, canvas, meta);
         ctx.fillStyle = catColors[cat.name] || '#f59e0b';
         ctx.beginPath();
         ctx.arc(cx, cy, 8, 0, Math.PI * 2);
@@ -330,11 +390,21 @@ function drawCanvas(canvas, showWaypoints) {
       }
     }
 
-    // LaserScan points
+    // RViz2-style 360-degree LaserScan rays + hit dots
     if (appState.scan_points && appState.scan_points.length) {
-      ctx.fillStyle = '#f85149';
+      const p = appState.robot_pose || { x: 0, y: 0 };
+      const [rx, ry] = worldToCanvas(p.x, p.y, canvas, meta);
+      if (isMappingMode) {
+        ctx.strokeStyle = 'rgba(248, 81, 73, 0.22)';
+        ctx.lineWidth = 1;
+        for (const pt of appState.scan_points) {
+          const [x, y] = worldToCanvas(pt[0], pt[1], canvas, meta);
+          ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(x, y); ctx.stroke();
+        }
+      }
+      ctx.fillStyle = '#ff4545';
       for (const pt of appState.scan_points) {
-        const [x, y] = worldToCanvas(pt[0], pt[1], canvas);
+        const [x, y] = worldToCanvas(pt[0], pt[1], canvas, meta);
         ctx.fillRect(x - 2, y - 2, 4, 4);
       }
     }
@@ -347,14 +417,14 @@ function drawCanvas(canvas, showWaypoints) {
     ctx.setLineDash([6, 4]);
     ctx.beginPath();
     waypoints.forEach((wp, i) => {
-      const [x, y] = worldToCanvas(wp.x, wp.y, canvas);
+      const [x, y] = worldToCanvas(wp.x, wp.y, canvas, meta);
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     });
     ctx.stroke();
     ctx.setLineDash([]);
 
     waypoints.forEach((wp, i) => {
-      const [x, y] = worldToCanvas(wp.x, wp.y, canvas);
+      const [x, y] = worldToCanvas(wp.x, wp.y, canvas, meta);
       const isCur = appState && appState.current_wp_idx === i;
       ctx.fillStyle = isCur ? '#f2cc60' : '#2f81f7';
       ctx.beginPath();
@@ -374,7 +444,7 @@ function drawCanvas(canvas, showWaypoints) {
   // Robot pose arrow
   if (appState && appState.robot_pose) {
     const p = appState.robot_pose;
-    const [rx, ry] = worldToCanvas(p.x, p.y, canvas);
+    const [rx, ry] = worldToCanvas(p.x, p.y, canvas, meta);
     ctx.save();
     ctx.translate(rx, ry);
     ctx.rotate(-p.yaw);
@@ -404,7 +474,7 @@ document.getElementById('nav-canvas').addEventListener('click', (e) => {
   const rect = canvas.getBoundingClientRect();
   const cx = (e.clientX - rect.left) * (canvas.width / rect.width);
   const cy = (e.clientY - rect.top) * (canvas.height / rect.height);
-  const [wx, wy] = canvasToWorld(cx, cy, canvas);
+  const [wx, wy] = canvasToWorld(cx, cy, canvas, savedMapMeta);
   let yaw = 0.0;
   if (waypoints.length > 0) {
     const prev = waypoints[waypoints.length - 1];
@@ -440,18 +510,32 @@ async function pollState() {
     document.getElementById('map-pose-txt').textContent = `Pose: (${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${(p.yaw * 57.3).toFixed(0)}°)`;
     document.getElementById('nav-status-txt').textContent = `状态：${s.patrol_status}`;
 
-    // Refresh live map image during mapping every 2s
-    if (s.active_stack === 'mapping' && s.live_map_meta && Date.now() - lastMapRefresh > 2000) {
-      mapMeta = s.live_map_meta;
-      mapImg.src = `/api/map/live.png?t=${Date.now()}`;
-      lastMapRefresh = Date.now();
+    // Update RViz2-style SLAM status bar
+    const ms = s.map_stats || { updates: 0, width: 0, height: 0, explored_m2: 0, occupied_cells: 0 };
+    if (s.active_stack === 'mapping') {
+      document.getElementById('slam-phase').textContent = ms.updates > 0
+        ? `实时建图中（正在扫描 · 已更新 ${ms.updates} 帧）`
+        : '启动中（等待 Gazebo + /scan 首帧...）';
+      document.getElementById('slam-area').textContent = `${Number(ms.explored_m2 || 0).toFixed(1)} m²`;
+      document.getElementById('slam-dim').textContent = ms.width ? `${ms.width} × ${ms.height}` : '-- × --';
+      document.getElementById('slam-occ').textContent = `${ms.occupied_cells || 0}`;
+      document.getElementById('slam-upd').textContent = `${ms.updates || 0} 次`;
+      if (s.live_map_meta && Date.now() - lastMapRefresh > 800) {
+        liveMapMeta = s.live_map_meta;
+        liveMapImg.src = `/api/map/live.png?t=${Date.now()}`;
+        lastMapRefresh = Date.now();
+      }
+    } else {
+      document.getElementById('slam-phase').textContent = '待机（当前预览历史地图，点启动建图开始新扫描）';
     }
 
-    // Events
-    const evEl = document.getElementById('event-log');
-    evEl.innerHTML = (s.events || []).map(ev => `
+    // Events (populate both Navigation and Mapping event logs)
+    const evHtml = (s.events || []).map(ev => `
       <div class="evt-item ${ev.level || 'info'}"><b>[${ev.time || ''}]</b> ${ev.message}</div>
     `).join('');
+    document.getElementById('event-log').innerHTML = evHtml;
+    const mapEvEl = document.getElementById('map-event-log');
+    if (mapEvEl) mapEvEl.innerHTML = evHtml;
 
     drawAllCanvases();
   } catch (err) {
@@ -459,7 +543,8 @@ async function pollState() {
   }
 }
 
-mapImg.onload = drawAllCanvases;
+savedMapImg.onload = drawAllCanvases;
+liveMapImg.onload = () => { liveMapLoaded = true; drawAllCanvases(); };
 if (location.hash === '#navigation') switchTab('navigation');
 else if (location.hash === '#faces') switchTab('faces');
 refreshMaps();

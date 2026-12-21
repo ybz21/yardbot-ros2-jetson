@@ -46,11 +46,26 @@
     <div class="grid-main">
       <div class="panel canvas-panel">
         <div class="panel-hdr">
-          <span>实时建图画布（SLAM OccupancyGrid + 激光雷达 /scan）</span>
+          <span>RViz2 风格实时建图视口（Live /map + 360° 激光射线 + 探索轨迹）</span>
           <span class="mono" id="map-pose-txt">Pose: (0.00, 0.00)</span>
         </div>
+        <div class="slam-status-bar" id="slam-status-bar">
+          <div class="slam-stat"><span class="k">SLAM 状态</span><b id="slam-phase">待机（可预览历史地图或点启动建图）</b></div>
+          <div class="slam-stat"><span class="k">已探索面积</span><b id="slam-area">0.0 m²</b></div>
+          <div class="slam-stat"><span class="k">实时尺寸</span><b id="slam-dim">-- × --</b></div>
+          <div class="slam-stat"><span class="k">障碍栅格</span><b id="slam-occ">0</b></div>
+          <div class="slam-stat"><span class="k">地图更新</span><b id="slam-upd">0 次</b></div>
+        </div>
         <div class="canvas-wrap">
-          <canvas id="mapping-canvas" width="760" height="600"></canvas>
+          <canvas id="mapping-canvas" width="760" height="580"></canvas>
+        </div>
+        <div class="canvas-legend">
+          <span><i class="dot-lg" style="background:#e8eef4"></i> 已探索空地</span>
+          <span><i class="dot-lg" style="background:#0e121a;border:1px solid #6e7681"></i> 建图墙体/障碍</span>
+          <span><i class="dot-lg" style="background:#262e3a"></i> 未探索区域</span>
+          <span><i class="dot-lg c-scan"></i> 实时 360° 激光射线/点云</span>
+          <span><i class="dot-lg c-trail"></i> 建图扫描轨迹</span>
+          <span><i class="dot-lg c-bot"></i> 机器人位姿</span>
         </div>
       </div>
 
@@ -89,6 +104,11 @@
         <div class="panel">
           <div class="panel-hdr"><span>已保存地图库</span><button class="btn-sm" onclick="refreshMaps()">刷新</button></div>
           <div id="saved-maps-list" class="maps-list">加载中...</div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-hdr"><span>实时建图状态日志</span></div>
+          <div id="map-event-log" class="event-log"></div>
         </div>
       </div>
     </div>
