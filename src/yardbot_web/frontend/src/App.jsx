@@ -4,6 +4,7 @@ import MappingPage from './pages/MappingPage.jsx';
 import NavigationPage from './pages/NavigationPage.jsx';
 import FacesPage from './pages/FacesPage.jsx';
 import HardwarePage from './pages/HardwarePage.jsx';
+import MapCanvas from './components/MapCanvas.jsx';
 
 const TABS = [
   { id: 'mapping', hash: '#/mapping', label: '🗺️ 1. 建图 (SLAM)' },
@@ -14,6 +15,12 @@ const TABS = [
 
 function parseHashRoute() {
   const raw = (window.location.hash || '').replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
+  if (raw.startsWith('view/')) {
+    const viewType = raw.slice(5);
+    if (['rviz', 'gazebo', 'camera'].includes(viewType)) {
+      return `view/${viewType}`;
+    }
+  }
   const valid = TABS.find((t) => t.id === raw);
   return valid ? valid.id : 'mapping';
 }
@@ -31,6 +38,26 @@ export default function App() {
   const [simBoot, setSimBoot] = useState({ active: false, label: '', pct: 0, sec: 0 });
   const [toast, setToast] = useState('');
   const [logModal, setLogModal] = useState({ open: false, target: '', lines: [], meta: '' });
+  const [zoomView, setZoomView] = useState(null);
+  const [zoomTick, setZoomTick] = useState(Date.now());
+
+  useEffect(() => {
+    const isMediaZoom = zoomView === 'gazebo' || zoomView === 'camera' || activeTab === 'view/gazebo' || activeTab === 'view/camera';
+    if (!isMediaZoom) return;
+    const t = setInterval(() => setZoomTick(Date.now()), 650);
+    return () => clearInterval(t);
+  }, [zoomView, activeTab]);
+
+  useEffect(() => {
+    const onEsc = (e) => {
+      if (e.key === 'Escape') {
+        setZoomView(null);
+        setLogModal((m) => (m.open ? { ...m, open: false } : m));
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, []);
 
   const failCountRef = useRef(0);
   const lastLiveRefreshRef = useRef(0);
@@ -161,6 +188,50 @@ export default function App() {
   const stackNames = { idle: '待机', mapping: '建图中 (SLAM)', navigation: '导航巡逻中 (Nav2)' };
   const mode = appState?.mode || 'sim';
 
+  // Standalone full-screen viewport routes: /#/view/rviz, /#/view/gazebo, /#/view/camera
+  if (activeTab.startsWith('view/')) {
+    const vtype = activeTab.slice(5);
+    const titles = {
+      rviz: '🗺️ RViz 2D 实时建图 / 导航全屏视窗',
+      gazebo: '🎮 Gazebo 3D 实时仿真全屏视窗',
+      camera: '📷 前置 Camera 实时人脸识别全屏视窗',
+    };
+    const p = appState?.robot_pose || { x: 0, y: 0, yaw: 0 };
+    return (
+      <div className="popout-shell">
+        <header className="popout-hdr">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <b>{titles[vtype] || vtype}</b>
+            <span className="mono">
+              模式: {mode === 'sim' ? '仿真' : '真机'} · 状态: {stackNames[appState?.active_stack] || '待机'} · Pose: ({p.x.toFixed(2)}, {p.y.toFixed(2)}, {(p.yaw * 57.3).toFixed(0)}°)
+            </span>
+          </div>
+          <div className="btn-row" style={{ marginBottom: 0 }}>
+            <a className="btn btn-outline btn-sm" href="#/mapping">返回主控制台</a>
+          </div>
+        </header>
+        <div className="popout-body">
+          {vtype === 'rviz' && (
+            <MapCanvas
+              appState={appState}
+              savedMapUrl={savedMapUrl}
+              savedMapMeta={savedMapMeta}
+              liveMapUrl={liveMapUrl}
+              liveMapMeta={liveMapMeta}
+              showWaypoints={false}
+            />
+          )}
+          {vtype === 'gazebo' && (
+            <img className="popout-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${zoomTick}`} alt="Gazebo 3D Fullscreen" />
+          )}
+          {vtype === 'camera' && (
+            <img className="popout-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${zoomTick}`} alt="Camera Fullscreen" />
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
       {disconnected && (
@@ -248,6 +319,7 @@ export default function App() {
             onRefreshMaps={refreshMaps}
             onStartSimBoot={startSimBoot}
             onStopStack={stopStack}
+            onZoomView={setZoomView}
             showToast={showToast}
           />
         )}
@@ -264,6 +336,7 @@ export default function App() {
             }}
             onStartSimBoot={startSimBoot}
             onStopStack={stopStack}
+            onZoomView={setZoomView}
             showToast={showToast}
           />
         )}
@@ -285,6 +358,40 @@ export default function App() {
               </div>
             </div>
             <pre className="log-viewer">{logModal.lines.join('\n')}</pre>
+          </div>
+        </div>
+      )}
+
+      {zoomView && (
+        <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) setZoomView(null); }}>
+          <div className="modal-dialog modal-zoom" role="dialog" aria-modal="true">
+            <div className="modal-hdr">
+              <span>
+                {zoomView === 'rviz' ? '🗺️ RViz 2D 放大视窗' : zoomView === 'gazebo' ? '🎮 Gazebo 3D 放大视窗' : '📷 前置 Camera 放大视窗'}
+              </span>
+              <div className="btn-row" style={{ marginBottom: 0 }}>
+                <a className="btn btn-outline btn-sm" href={`#/view/${zoomView}`} target="_blank" rel="noreferrer">↗ 新页面打开</a>
+                <button className="btn btn-danger btn-sm" onClick={() => setZoomView(null)}>关闭 (Esc)</button>
+              </div>
+            </div>
+            <div className="zoom-body">
+              {zoomView === 'rviz' && (
+                <MapCanvas
+                  appState={appState}
+                  savedMapUrl={savedMapUrl}
+                  savedMapMeta={savedMapMeta}
+                  liveMapUrl={liveMapUrl}
+                  liveMapMeta={liveMapMeta}
+                  showWaypoints={false}
+                />
+              )}
+              {zoomView === 'gazebo' && (
+                <img className="popout-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${zoomTick}`} alt="Gazebo Zoom" />
+              )}
+              {zoomView === 'camera' && (
+                <img className="popout-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${zoomTick}`} alt="Camera Zoom" />
+              )}
+            </div>
           </div>
         </div>
       )}

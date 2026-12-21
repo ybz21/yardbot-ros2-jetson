@@ -486,11 +486,13 @@ class YardBotBridge(Node):
         self.latest_ann_jpg = None
         self.events = deque(maxlen=80)
 
-        # Patrol state
+        # Patrol & Nav2 Algorithm state
         self.patrol_running = False
         self.patrol_cancel = False
         self.patrol_status = '空闲'
         self.current_wp_idx = -1
+        self.planner_id = 'GridBased'
+        self.controller_id = 'FollowPath'
 
         # Publishers
         self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
@@ -788,7 +790,7 @@ class YardBotBridge(Node):
             if self.patrol_cancel:
                 return
             pgoal = ComputePathToPose.Goal()
-            pgoal.planner_id = 'GridBased'
+            pgoal.planner_id = self.planner_id or 'GridBased'
             pgoal.pose.header.frame_id = 'map'
             pgoal.pose.header.stamp.sec = 0
             pgoal.pose.header.stamp.nanosec = 0
@@ -816,7 +818,7 @@ class YardBotBridge(Node):
             path = prfut.result().result.path
             fgoal = FollowPath.Goal()
             fgoal.path = path
-            fgoal.controller_id = 'FollowPath'
+            fgoal.controller_id = self.controller_id or 'FollowPath'
             ffut = self.follow_client.send_goal_async(fgoal)
             t0 = time.time()
             while not ffut.done() and time.time() - t0 < 8.0 and not self.patrol_cancel:
@@ -1312,6 +1314,18 @@ def api_state():
         'patrol_running': ROS_BRIDGE.patrol_running,
         'patrol_status': ROS_BRIDGE.patrol_status,
         'current_wp_idx': ROS_BRIDGE.current_wp_idx,
+        'planner_id': getattr(ROS_BRIDGE, 'planner_id', 'GridBased'),
+        'controller_id': getattr(ROS_BRIDGE, 'controller_id', 'FollowPath'),
+        'nav_algorithms': {
+            'planners': [
+                {'id': 'GridBased', 'name': 'NavFn A*（启发式快速规划 · 默认）'},
+                {'id': 'Dijkstra', 'name': 'NavFn Dijkstra（经典全局最优最短路）'},
+            ],
+            'controllers': [
+                {'id': 'FollowPath', 'name': 'DWB 动态窗口法（强动态避障/绕猫 · 默认）'},
+                {'id': 'RPP', 'name': 'Regulated Pure Pursuit（纯追踪平滑巡逻/低算力）'},
+            ],
+        },
         'greet_enabled': FACE_ENGINE.greet_enabled,
         'match_threshold': FACE_ENGINE.threshold,
         'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode),
@@ -1504,12 +1518,34 @@ def api_nav_start(body: Dict[str, Any]):
     return {'ok': ok, 'message': msg}
 
 
+@api_v1.post('/nav/algo')
+def api_nav_algo(body: Dict[str, Any]):
+    valid_planners = {'GridBased', 'Dijkstra'}
+    valid_controllers = {'FollowPath', 'RPP'}
+    pid = body.get('planner_id')
+    cid = body.get('controller_id')
+    if pid in valid_planners:
+        ROS_BRIDGE.planner_id = pid
+    if cid in valid_controllers:
+        ROS_BRIDGE.controller_id = cid
+    ROS_BRIDGE.add_event({
+        'type': 'navigation', 'level': 'info',
+        'message': f'已切换导航算法：全局规划={ROS_BRIDGE.planner_id} · 局部避障={ROS_BRIDGE.controller_id}',
+        'time': time.strftime('%H:%M:%S'),
+    })
+    return {'ok': True, 'planner_id': ROS_BRIDGE.planner_id, 'controller_id': ROS_BRIDGE.controller_id}
+
+
 @api_v1.post('/nav/patrol')
 def api_nav_patrol(body: Dict[str, Any]):
     if 'greet_enabled' in body:
         FACE_ENGINE.greet_enabled = bool(body['greet_enabled'])
     if 'match_threshold' in body:
         FACE_ENGINE.threshold = float(body['match_threshold'])
+    if body.get('planner_id') in ('GridBased', 'Dijkstra'):
+        ROS_BRIDGE.planner_id = body['planner_id']
+    if body.get('controller_id') in ('FollowPath', 'RPP'):
+        ROS_BRIDGE.controller_id = body['controller_id']
     # Auto-boot Nav2 stack if user clicked "开始巡逻" directly without clicking "启动导航" first
     if PROC_CTRL.active_stack != 'navigation':
         mname = os.path.basename(str(body.get('map', PROC_CTRL.active_map)))

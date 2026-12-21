@@ -387,6 +387,38 @@ input[type="text"], select, input[type="file"] {
   font-size: 12.5px; font-weight: 700; color: #9ecbff; margin-bottom: 6px;
 }
 
+/* Viewport Actions, Zoom Modal, Popout Fullscreen & Algorithm Selector */
+.view-actions {
+  display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+}
+.link-btn { text-decoration: none; display: inline-flex; align-items: center; }
+.algo-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 6px 0 4px 0;
+}
+.algo-grid label { display: block; margin-bottom: 4px; }
+.modal-zoom {
+  width: min(94vw, 1440px); height: 88vh; max-height: 92vh;
+}
+.zoom-body {
+  flex: 1; min-height: 0; background: #070b12; padding: 12px;
+  display: flex; justify-content: center; align-items: center; overflow: hidden;
+}
+.popout-shell {
+  height: 100vh; width: 100vw; display: flex; flex-direction: column; background: #070b12;
+}
+.popout-hdr {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  padding: 10px 18px; background: #101827; border-bottom: 1px solid #223047; flex-shrink: 0;
+}
+.popout-body {
+  flex: 1; min-height: 0; padding: 12px;
+  display: flex; justify-content: center; align-items: center; overflow: hidden;
+}
+.popout-img {
+  max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain;
+  border-radius: 8px; border: 1px solid #23334c;
+}
+
 @media (max-width: 1100px) {
   .grid-main, .grid-faces, .grid-hw, .grid-universal { grid-template-columns: 1fr; }
   .sensor-bar { grid-template-columns: repeat(2, 1fr); }

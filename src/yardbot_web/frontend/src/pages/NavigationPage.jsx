@@ -19,6 +19,7 @@ export default function NavigationPage({
   onSelectMapByName,
   onStartSimBoot,
   onStopStack,
+  onZoomView,
   showToast,
 }) {
   const [waypoints, setWaypoints] = useState(PRESET_ROUTE);
@@ -28,6 +29,8 @@ export default function NavigationPage({
   const [loopPatrol, setLoopPatrol] = useState(false);
   const [greetEnabled, setGreetEnabled] = useState(true);
   const [threshold, setThreshold] = useState(0.70);
+  const [plannerId, setPlannerId] = useState('GridBased');
+  const [controllerId, setControllerId] = useState('FollowPath');
   const [camTick, setCamTick] = useState(Date.now());
 
   const loadRoutes = async () => {
@@ -72,8 +75,17 @@ export default function NavigationPage({
       loop: loopPatrol,
       greet_enabled: greetEnabled,
       match_threshold: threshold,
+      planner_id: plannerId,
+      controller_id: controllerId,
     });
     showToast(res.message || '已开始巡逻');
+  };
+
+  const changeAlgo = async (nextPlanner, nextController) => {
+    setPlannerId(nextPlanner);
+    setControllerId(nextController);
+    const res = await apiRequest('/nav/algo', 'POST', { planner_id: nextPlanner, controller_id: nextController });
+    if (res.ok) showToast(`已切换导航算法：${nextPlanner} + ${nextController}`);
   };
 
   const stopPatrol = async () => {
@@ -117,7 +129,11 @@ export default function NavigationPage({
       <div className="panel map-panel">
         <div className="panel-hdr">
           <span>在地图上点击划定巡逻路线（Nav2 自动避障 + 遇熟人打招呼）</span>
-          <span className="mono">状态：{appState?.patrol_status || '空闲'}</span>
+          <div className="view-actions">
+            <span className="mono">状态：{appState?.patrol_status || '空闲'}</span>
+            <button className="btn-sm" onClick={() => onZoomView?.('rviz')}>🔍 放大</button>
+            <a className="btn-sm link-btn" href="#/view/rviz" target="_blank" rel="noreferrer">↗ 新页</a>
+          </div>
         </div>
         <div className="canvas-wrap">
           <MapCanvas
@@ -140,25 +156,57 @@ export default function NavigationPage({
         <div className={`live-feeds-strip ${(appState?.mode || 'sim') === 'sim' ? 'sim-two' : 'real-one'}`}>
           {(appState?.mode || 'sim') === 'sim' && (
             <div className="feed-card">
-              <div className="feed-hdr"><span>🎮 Gazebo 3D 实时仿真视窗</span><span className="mono">仅仿真模式</span></div>
-              <img className="feed-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${camTick}`} alt="Gazebo 3D View" />
+              <div className="feed-hdr">
+                <span>🎮 Gazebo 3D 实时仿真视窗</span>
+                <div className="view-actions">
+                  <button className="btn-sm" onClick={() => onZoomView?.('gazebo')}>🔍 放大</button>
+                  <a className="btn-sm link-btn" href="#/view/gazebo" target="_blank" rel="noreferrer">↗ 新页</a>
+                </div>
+              </div>
+              <img className="feed-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${camTick}`} alt="Gazebo 3D View" onClick={() => onZoomView?.('gazebo')} style={{ cursor: 'zoom-in' }} />
             </div>
           )}
           <div className="feed-card">
-            <div className="feed-hdr"><span>📷 前置 Camera · 实时人脸识别</span><span className="mono">熟人打招呼</span></div>
-            <img className="feed-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${camTick}`} alt="Robot Camera" />
+            <div className="feed-hdr">
+              <span>📷 前置 Camera · 实时人脸识别</span>
+              <div className="view-actions">
+                <button className="btn-sm" onClick={() => onZoomView?.('camera')}>🔍 放大</button>
+                <a className="btn-sm link-btn" href="#/view/camera" target="_blank" rel="noreferrer">↗ 新页</a>
+              </div>
+            </div>
+            <img className="feed-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${camTick}`} alt="Robot Camera" onClick={() => onZoomView?.('camera')} style={{ cursor: 'zoom-in' }} />
           </div>
         </div>
       </div>
 
       <div className="side-col">
         <div className="panel">
-          <div className="panel-hdr"><span>1. 启动导航引擎（Nav2）</span></div>
+          <div className="panel-hdr"><span>1. 启动导航引擎 &amp; 切换算法（Nav2）</span></div>
           <div className="form-row">
             <select value={selectedMap} onChange={(e) => onSelectMapByName(e.target.value)}>
               {maps.map((m) => <option key={m.name} value={m.name}>{m.name}</option>)}
             </select>
             <button className="btn btn-primary" onClick={startNav}>启动导航</button>
+          </div>
+          <div className="algo-grid">
+            <div>
+              <label className="mono">全局规划算法</label>
+              <select value={plannerId} onChange={(e) => changeAlgo(e.target.value, controllerId)}>
+                {(appState?.nav_algorithms?.planners || [
+                  { id: 'GridBased', name: 'NavFn A*（启发式快速 · 默认）' },
+                  { id: 'Dijkstra', name: 'NavFn Dijkstra（全局最优）' },
+                ]).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="mono">局部避障算法</label>
+              <select value={controllerId} onChange={(e) => changeAlgo(plannerId, e.target.value)}>
+                {(appState?.nav_algorithms?.controllers || [
+                  { id: 'FollowPath', name: 'DWB 动态窗口（强避障 · 默认）' },
+                  { id: 'RPP', name: 'Regulated Pure Pursuit（纯追踪平滑）' },
+                ]).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </div>
           </div>
           <button className="btn btn-outline full-w" onClick={onStopStack}>停止导航栈</button>
         </div>

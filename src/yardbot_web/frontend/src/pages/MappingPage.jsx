@@ -13,6 +13,7 @@ export default function MappingPage({
   onRefreshMaps,
   onStartSimBoot,
   onStopStack,
+  onZoomView,
   showToast,
 }) {
   const [autoDrive, setAutoDrive] = useState(true);
@@ -87,7 +88,11 @@ export default function MappingPage({
       <div className="panel map-panel">
         <div className="panel-hdr">
           <span>RViz2 风格实时 SLAM 建图视图（1m 网格 · /map 生长 · 360° 激光射线 · 轨迹）</span>
-          <span className="mono">Pose: ({p.x.toFixed(2)}, {p.y.toFixed(2)}, {(p.yaw * 57.3).toFixed(0)}°)</span>
+          <div className="view-actions">
+            <span className="mono">Pose: ({p.x.toFixed(2)}, {p.y.toFixed(2)}, {(p.yaw * 57.3).toFixed(0)}°)</span>
+            <button className="btn-sm" onClick={() => onZoomView?.('rviz')}>🔍 放大</button>
+            <a className="btn-sm link-btn" href="#/view/rviz" target="_blank" rel="noreferrer">↗ 新页</a>
+          </div>
         </div>
         <div className="rviz-status-bar">
           <div>
@@ -122,13 +127,25 @@ export default function MappingPage({
         <div className={`live-feeds-strip ${(appState?.mode || 'sim') === 'sim' ? 'sim-two' : 'real-one'}`}>
           {(appState?.mode || 'sim') === 'sim' && (
             <div className="feed-card">
-              <div className="feed-hdr"><span>🎮 Gazebo 3D 实时仿真视窗</span><span className="mono">仅仿真模式</span></div>
-              <img className="feed-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${feedTick}`} alt="Gazebo 3D View" />
+              <div className="feed-hdr">
+                <span>🎮 Gazebo 3D 实时仿真视窗</span>
+                <div className="view-actions">
+                  <button className="btn-sm" onClick={() => onZoomView?.('gazebo')}>🔍 放大</button>
+                  <a className="btn-sm link-btn" href="#/view/gazebo" target="_blank" rel="noreferrer">↗ 新页</a>
+                </div>
+              </div>
+              <img className="feed-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${feedTick}`} alt="Gazebo 3D View" onClick={() => onZoomView?.('gazebo')} style={{ cursor: 'zoom-in' }} />
             </div>
           )}
           <div className="feed-card">
-            <div className="feed-hdr"><span>📷 前置 Camera 实时画面</span><span className="mono">含人脸识别</span></div>
-            <img className="feed-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${feedTick}`} alt="Robot Camera View" />
+            <div className="feed-hdr">
+              <span>📷 前置 Camera 实时画面</span>
+              <div className="view-actions">
+                <button className="btn-sm" onClick={() => onZoomView?.('camera')}>🔍 放大</button>
+                <a className="btn-sm link-btn" href="#/view/camera" target="_blank" rel="noreferrer">↗ 新页</a>
+              </div>
+            </div>
+            <img className="feed-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${feedTick}`} alt="Robot Camera View" onClick={() => onZoomView?.('camera')} style={{ cursor: 'zoom-in' }} />
           </div>
         </div>
       </div>
