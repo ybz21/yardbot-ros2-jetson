@@ -6,10 +6,10 @@ import FacesPage from './pages/FacesPage.jsx';
 import HardwarePage from './pages/HardwarePage.jsx';
 
 const TABS = [
-  { id: 'mapping', hash: '#/mapping', label: '1. 建图 (SLAM)' },
-  { id: 'navigation', hash: '#/navigation', label: '2. 导航巡逻 (划定路线 · 避障 · 打招呼)' },
-  { id: 'faces', hash: '#/faces', label: '3. 录入人脸 (熟人库)' },
-  { id: 'hardware', hash: '#/hardware', label: '4. 万能真机接入 (嗅探 · AI诊断包)' },
+  { id: 'mapping', hash: '#/mapping', label: '🗺️ 1. 建图 (SLAM)' },
+  { id: 'navigation', hash: '#/navigation', label: '🧭 2. 导航巡逻 (避障 · 打招呼)' },
+  { id: 'faces', hash: '#/faces', label: '👤 3. 录入人脸 (熟人库)' },
+  { id: 'hardware', hash: '#/hardware', label: '🔌 4. 真机检测与接入 (万能嗅探)' },
 ];
 
 function parseHashRoute() {
