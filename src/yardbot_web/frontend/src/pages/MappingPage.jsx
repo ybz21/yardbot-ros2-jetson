@@ -20,6 +20,7 @@ export default function MappingPage({
   const [autoDrive, setAutoDrive] = useState(true);
   const [saveName, setSaveName] = useState('courtyard_custom');
   const [keyHint, setKeyHint] = useState('键盘: W/A/S/D · Space 急停');
+  const [deletingMap, setDeletingMap] = useState(null);
 
   const sendTeleop = (vx, wz) => apiRequest('/teleop', 'POST', { vx, wz });
 
@@ -72,6 +73,21 @@ export default function MappingPage({
     const res = await apiRequest('/mapping/save', 'POST', { name: saveName || 'courtyard_custom' });
     showToast(res.message || '保存完成');
     onRefreshMaps();
+  };
+
+  const deleteMap = async (name) => {
+    setDeletingMap(name);
+    try {
+      const res = await apiRequest(`/maps/${encodeURIComponent(name)}`, 'DELETE');
+      if (res.ok === false) {
+        showToast(res.error || `删除地图「${name}」失败`);
+      } else {
+        showToast(res.message || `已删除地图「${name}」`);
+        onRefreshMaps?.();
+      }
+    } finally {
+      setDeletingMap(null);
+    }
   };
 
   const p = appState?.robot_pose || { x: 0, y: 0, yaw: 0 };
@@ -200,12 +216,32 @@ export default function MappingPage({
             <button className="btn-sm" onClick={onRefreshMaps}>刷新</button>
           </div>
           <div className="maps-list">
-            {maps.map((m) => (
+            {maps.length > 0 ? maps.map((m) => (
               <div className="map-item" key={m.name}>
-                <span><b>{m.name}</b> <span className="mono">({m.width}×{m.height})</span></span>
-                <button className="btn-sm" onClick={() => onSelectMap(m)}>预览</button>
+                <span className="map-item-name">
+                  <b>{m.name}</b> <span className="mono">({m.width}×{m.height})</span>
+                </span>
+                <div className="map-item-actions">
+                  <button className="btn-sm" onClick={() => onSelectMap(m)}>预览</button>
+                  <a
+                    className="btn-sm link-btn"
+                    href={apiUrl(`/maps/${encodeURIComponent(m.name)}/export`)}
+                    download
+                  >
+                    下载 ZIP
+                  </a>
+                  <button
+                    className="btn-sm btn-sm-danger"
+                    disabled={deletingMap === m.name}
+                    onClick={() => deleteMap(m.name)}
+                  >
+                    {deletingMap === m.name ? '删除中...' : '删除'}
+                  </button>
+                </div>
               </div>
-            ))}
+            )) : (
+              <div className="mono">暂无已保存地图</div>
+            )}
           </div>
         </div>
 

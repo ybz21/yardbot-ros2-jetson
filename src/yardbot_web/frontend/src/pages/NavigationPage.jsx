@@ -43,9 +43,67 @@ export default function NavigationPage({
   const [scheduleIntervalMin, setScheduleIntervalMin] = useState(30);
   const [savingAlerts, setSavingAlerts] = useState(false);
 
+  // Event Snapshot Evidence Gallery (/api/v1/events/snapshots)
+  const [snapshots, setSnapshots] = useState([]);
+  const [loadingSnapshots, setLoadingSnapshots] = useState(false);
+  const [clearingSnapshots, setClearingSnapshots] = useState(false);
+  const [lightboxSnap, setLightboxSnap] = useState(null);
+
   const loadRoutes = async () => {
     const d = await apiRequest('/routes');
     setSavedRoutes(d.routes || []);
+  };
+
+  const loadSnapshots = async (quiet = true) => {
+    setLoadingSnapshots(true);
+    try {
+      const d = await apiRequest('/events/snapshots');
+      if (d && d.ok !== false) {
+        setSnapshots(d.snapshots || []);
+        if (!quiet) showToast(`已刷新抓拍相册（共 ${(d.snapshots || []).length} 张）`);
+      } else if (!quiet) {
+        showToast(d?.error || '刷新抓拍相册失败');
+      }
+    } finally {
+      setLoadingSnapshots(false);
+    }
+  };
+
+  const clearSnapshots = async () => {
+    setClearingSnapshots(true);
+    try {
+      const res = await apiRequest('/events/snapshots', 'DELETE');
+      if (res.ok === false) {
+        showToast(res.error || '清空抓拍相册失败');
+      } else {
+        setSnapshots([]);
+        setLightboxSnap(null);
+        showToast(res.message || '已清空抓拍留证相册');
+      }
+    } finally {
+      setClearingSnapshots(false);
+    }
+  };
+
+  const resolveSnapshotUrl = (snap) => {
+    const url = snap?.image_url || '';
+    if (!url) return '';
+    if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('/api/')) {
+      return url;
+    }
+    return apiUrl(url.startsWith('/') ? url : `/${url}`);
+  };
+
+  const getSnapshotBadge = (snap) => {
+    const t = String(snap?.type || '').toLowerCase();
+    const lvl = String(snap?.level || '').toLowerCase();
+    if (t.includes('stranger') || t.includes('alert') || t.includes('warn') || lvl === 'warn' || lvl === 'error') {
+      return { cls: 'stranger', label: '陌生人警戒' };
+    }
+    if (t.includes('greet') || t.includes('familiar') || t.includes('known') || lvl === 'success') {
+      return { cls: 'greet', label: snap?.name ? `熟人 · ${snap.name}` : '熟人打招呼' };
+    }
+    return { cls: 'info', label: snap?.type || '巡逻抓拍' };
   };
 
   const loadAlertsConfig = async () => {
@@ -65,6 +123,7 @@ export default function NavigationPage({
   useEffect(() => {
     loadRoutes();
     loadAlertsConfig();
+    loadSnapshots(true);
   }, []);
 
   const handleAddWaypoint = (wx, wy) => {
@@ -76,6 +135,10 @@ export default function NavigationPage({
       }
       return [...prev, { x: wx, y: wy, yaw, name: `自定义航点 ${prev.length + 1}`, pause: 1.5 }];
     });
+  };
+
+  const handleRemoveWaypoint = (idx) => {
+    setWaypoints((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const startNav = async () => {
@@ -302,6 +365,31 @@ export default function NavigationPage({
             <button className="btn btn-outline" onClick={() => setWaypoints([])}>清空</button>
           </div>
 
+          <div className="waypoint-list">
+            {waypoints.length > 0 ? waypoints.map((wp, idx) => (
+              <div className="waypoint-item" key={`${idx}-${wp.x}-${wp.y}`}>
+                <span className="waypoint-idx">#{idx + 1}</span>
+                <span className="waypoint-name" title={wp.name || `航点 ${idx + 1}`}>
+                  {wp.name || `航点 ${idx + 1}`}
+                </span>
+                <span className="mono waypoint-coord">
+                  ({Number(wp.x).toFixed(2)}, {Number(wp.y).toFixed(2)})
+                </span>
+                <button
+                  type="button"
+                  className="waypoint-del"
+                  title={`删除航点 #${idx + 1}`}
+                  aria-label={`删除航点 #${idx + 1}`}
+                  onClick={() => handleRemoveWaypoint(idx)}
+                >
+                  ×
+                </button>
+              </div>
+            )) : (
+              <div className="mono waypoint-empty">暂无航点，请在左侧地图上点击添加</div>
+            )}
+          </div>
+
           <div className="route-persist">
             <div className="form-row" style={{ marginBottom: 6 }}>
               <input type="text" value={routeName} onChange={(e) => setRouteName(e.target.value)} placeholder="路线名称（如：夜间院子巡逻）" />
@@ -441,7 +529,103 @@ export default function NavigationPage({
             ))}
           </div>
         </div>
+
+        <div className="panel">
+          <div className="panel-hdr">
+            <span>📸 抓拍留证相册（熟人打招呼 / 陌生人警戒）</span>
+            <div className="view-actions">
+              <button
+                type="button"
+                className="btn-sm"
+                onClick={() => loadSnapshots(false)}
+                disabled={loadingSnapshots}
+              >
+                {loadingSnapshots ? '刷新中...' : '刷新'}
+              </button>
+              <button
+                type="button"
+                className="btn-sm btn-sm-danger"
+                onClick={clearSnapshots}
+                disabled={clearingSnapshots || snapshots.length === 0}
+              >
+                {clearingSnapshots ? '清空中...' : '清空'}
+              </button>
+            </div>
+          </div>
+          {snapshots.length > 0 ? (
+            <div className="snapshot-grid">
+              {snapshots.map((snap, i) => {
+                const badge = getSnapshotBadge(snap);
+                const imgUrl = resolveSnapshotUrl(snap);
+                return (
+                  <div
+                    key={snap.id || snap.file || i}
+                    className={`snapshot-card ${badge.cls}`}
+                    onClick={() => setLightboxSnap(snap)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setLightboxSnap(snap); }}
+                  >
+                    <div className="snapshot-thumb-wrap">
+                      <img className="snapshot-thumb" src={imgUrl} alt={snap.message || badge.label} loading="lazy" />
+                      <span className={`snapshot-badge ${badge.cls}`}>{badge.label}</span>
+                    </div>
+                    <div className="snapshot-meta">
+                      <div className="snapshot-time mono">
+                        {snap.time || ''}
+                        {snap.similarity != null && (
+                          <span> · {snap.similarity <= 1 ? `${Math.round(snap.similarity * 100)}%` : `${Math.round(snap.similarity)}%`}</span>
+                        )}
+                      </div>
+                      <div className="snapshot-msg" title={snap.message || ''}>
+                        {snap.message || snap.name || '巡逻抓拍留证'}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="mono snapshot-empty">
+              暂无抓拍留证（巡逻中遇到熟人打招呼或陌生人警戒时自动抓拍存档）
+            </div>
+          )}
+        </div>
       </div>
+
+      {lightboxSnap && (
+        <div className="modal-overlay" onClick={() => setLightboxSnap(null)}>
+          <div className="modal-dialog modal-snapshot" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-hdr">
+              <div className="view-actions">
+                <span>📸 抓拍留证大图</span>
+                <span className={`snapshot-badge ${getSnapshotBadge(lightboxSnap).cls}`}>
+                  {getSnapshotBadge(lightboxSnap).label}
+                </span>
+                <span className="mono">{lightboxSnap.time || ''}</span>
+              </div>
+              <button type="button" className="btn-sm" onClick={() => setLightboxSnap(null)}>✕ 关闭</button>
+            </div>
+            <div className="snapshot-modal-body">
+              <img
+                className="snapshot-full-img"
+                src={resolveSnapshotUrl(lightboxSnap)}
+                alt={lightboxSnap.message || '抓拍大图'}
+              />
+              <div className="snapshot-modal-caption">
+                <div><b>{lightboxSnap.message || lightboxSnap.name || '抓拍留证'}</b></div>
+                <div className="mono">
+                  {lightboxSnap.name ? `对象: ${lightboxSnap.name} · ` : ''}
+                  {lightboxSnap.similarity != null
+                    ? `相似度: ${lightboxSnap.similarity <= 1 ? `${Math.round(lightboxSnap.similarity * 100)}%` : `${Math.round(lightboxSnap.similarity)}%`} · `
+                    : ''}
+                  {lightboxSnap.file || ''}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
