@@ -1,0 +1,376 @@
+# ==============================================================================
+# YardBot 真机 3D 避障 Nav2 参数配置（VoxelLayer + 2D 激光 + 深度点云）
+# 基于 src/courtyard_patrol_bot/config/nav2_params.yaml 定制
+#
+# 适用场景：
+#   - 物理真机（默认 use_sim_time: False；若在仿真中使用请改为 True）
+#   - 2D 激光雷达 (/scan) + RealSense / Orbbec 等深度相机点云 (/camera/depth/color/points)
+#   - 可规避 2D 雷达扫不到的悬空桌沿、低矮台阶/花盆、斜坡物体等 3D 障碍物
+# ==============================================================================
+#
+# 【真机进阶参考】robot_localization EKF 融合轮式里程计 (/odom) + IMU (/imu/data)
+# 当真机在庭院草地、石板路或坡道打滑时，强烈建议启用 ros-foxy-robot-localization
+# 的 ekf_node 融合 /odom 与 /imu/data，输出更稳健的 /odometry/filtered 与 odom->base_footprint TF：
+#
+#   1. 安装依赖:
+#      sudo apt install ros-foxy-robot-localization
+#   2. 在底盘驱动中关闭直接发布 odom -> base_footprint 的 TF（避免与 EKF 冲突），
+#      仅保留底盘发布 /odom 话题与 IMU 驱动发布 /imu/data 话题。
+#   3. 将下方 bt_navigator.ros__parameters.odom_topic 改为 /odometry/filtered。
+#   4. 参考 ekf.yaml 配置如下（可单独保存并由 ekf_node 加载）：
+#
+# ekf_filter_node:
+#   ros__parameters:
+#     use_sim_time: False
+#     frequency: 30.0
+#     sensor_timeout: 0.1
+#     two_d_mode: true                  # 平面庭院机器人启用 2D 模式（忽略 Z/Roll/Pitch 漂移）
+#     transform_time_offset: 0.0
+#     transform_timeout: 0.0
+#     publish_tf: true                  # 由 EKF 统一发布 odom -> base_footprint TF
+#     map_frame: map
+#     odom_frame: odom
+#     base_link_frame: base_footprint
+#     world_frame: odom
+#
+#     # 轮式里程计：融合 x, y, yaw 速度 (vx, vy, vyaw)
+#     odom0: /odom
+#     odom0_config: [false, false, false,
+#                    false, false, false,
+#                    true,  true,  false,
+#                    false, false, true,
+#                    false, false, false]
+#     odom0_differential: false
+#     odom0_relative: false
+#
+#     # 6/9 轴 IMU：融合航向角 yaw、角速度 vyaw 与 X 轴线加速度 ax
+#     imu0: /imu/data
+#     imu0_config: [false, false, false,
+#                   false, false, true,
+#                   false, false, false,
+#                   false, false, true,
+#                   true,  false, false]
+#     imu0_differential: false
+#     imu0_relative: true
+#     imu0_remove_gravitational_acceleration: true
+# ==============================================================================
+
+amcl:
+  ros__parameters:
+    use_sim_time: False
+    alpha1: 0.15
+    alpha2: 0.15
+    alpha3: 0.15
+    alpha4: 0.15
+    alpha5: 0.15
+    base_frame_id: "base_footprint"
+    beam_skip_distance: 0.5
+    beam_skip_error_threshold: 0.9
+    beam_skip_threshold: 0.3
+    do_beamskip: false
+    global_frame_id: "map"
+    lambda_short: 0.1
+    laser_likelihood_max_dist: 2.0
+    laser_max_range: 12.0
+    laser_min_range: 0.15
+    laser_model_type: "likelihood_field"
+    max_beams: 60
+    max_particles: 1500
+    min_particles: 400
+    odom_frame_id: "odom"
+    pf_err: 0.05
+    pf_z: 0.99
+    recovery_alpha_fast: 0.0
+    recovery_alpha_slow: 0.0
+    resample_interval: 1
+    robot_model_type: "differential"
+    save_pose_rate: 0.5
+    sigma_hit: 0.2
+    tf_broadcast: true
+    transform_tolerance: 1.0
+    update_min_a: 0.15
+    update_min_d: 0.20
+    z_hit: 0.5
+    z_max: 0.05
+    z_rand: 0.5
+    z_short: 0.05
+    scan_topic: scan
+
+amcl_map_client:
+  ros__parameters:
+    use_sim_time: False
+
+amcl_rclcpp_node:
+  ros__parameters:
+    use_sim_time: False
+
+bt_navigator:
+  ros__parameters:
+    use_sim_time: False
+    global_frame: map
+    robot_base_frame: base_footprint
+    # 若启用 robot_localization EKF，请将此处改为 /odometry/filtered
+    odom_topic: /odom
+    enable_groot_monitoring: False
+    default_bt_xml_filename: "/opt/ros/foxy/share/nav2_bt_navigator/behavior_trees/navigate_w_replanning_and_recovery.xml"
+    plugin_lib_names:
+    - nav2_compute_path_to_pose_action_bt_node
+    - nav2_follow_path_action_bt_node
+    - nav2_back_up_action_bt_node
+    - nav2_spin_action_bt_node
+    - nav2_wait_action_bt_node
+    - nav2_clear_costmap_service_bt_node
+    - nav2_is_stuck_condition_bt_node
+    - nav2_goal_reached_condition_bt_node
+    - nav2_goal_updated_condition_bt_node
+    - nav2_initial_pose_received_condition_bt_node
+    - nav2_reinitialize_global_localization_service_bt_node
+    - nav2_rate_controller_bt_node
+    - nav2_distance_controller_bt_node
+    - nav2_speed_controller_bt_node
+    - nav2_truncate_path_action_bt_node
+    - nav2_goal_updater_node_bt_node
+    - nav2_recovery_node_bt_node
+    - nav2_pipeline_sequence_bt_node
+    - nav2_round_robin_node_bt_node
+    - nav2_transform_available_condition_bt_node
+    - nav2_time_expired_condition_bt_node
+    - nav2_distance_traveled_condition_bt_node
+
+bt_navigator_rclcpp_node:
+  ros__parameters:
+    use_sim_time: False
+
+controller_server:
+  ros__parameters:
+    use_sim_time: False
+    controller_frequency: 8.0
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugin: "goal_checker"
+    controller_plugins: ["FollowPath", "RPP"]
+
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.20
+      movement_time_allowance: 20.0
+    goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.30
+      yaw_goal_tolerance: 0.30
+      stateful: True
+    RPP:
+      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      desired_linear_vel: 0.45
+      max_linear_accel: 2.0
+      max_linear_decel: 2.0
+      lookahead_dist: 0.6
+      min_lookahead_dist: 0.3
+      max_lookahead_dist: 0.9
+      lookahead_time: 1.5
+      rotate_to_heading_angular_vel: 1.0
+      transform_tolerance: 0.25
+      use_velocity_scaled_lookahead_dist: true
+      min_approach_linear_velocity: 0.08
+      use_approach_linear_velocity_scaling: true
+      max_allowed_time_to_collision: 1.2
+      use_regulated_linear_velocity_scaling: true
+      use_cost_regulated_linear_velocity_scaling: true
+      regulated_linear_scaling_min_radius: 0.7
+      regulated_linear_scaling_min_speed: 0.15
+      use_rotate_to_heading: true
+      rotate_to_heading_min_angle: 0.65
+      max_angular_accel: 2.8
+    FollowPath:
+      plugin: "dwb_core::DWBLocalPlanner"
+      debug_trajectory_details: False
+      min_vel_x: 0.0
+      min_vel_y: 0.0
+      max_vel_x: 0.55
+      max_vel_y: 0.0
+      max_vel_theta: 1.2
+      min_speed_xy: 0.0
+      max_speed_xy: 0.55
+      min_speed_theta: 0.0
+      acc_lim_x: 2.2
+      acc_lim_y: 0.0
+      acc_lim_theta: 3.0
+      decel_lim_x: -2.2
+      decel_lim_y: 0.0
+      decel_lim_theta: -3.0
+      vx_samples: 10
+      vy_samples: 1
+      vtheta_samples: 12
+      sim_time: 1.6
+      linear_granularity: 0.05
+      angular_granularity: 0.025
+      transform_tolerance: 0.25
+      xy_goal_tolerance: 0.30
+      trans_stopped_velocity: 0.25
+      short_circuit_trajectory_evaluation: True
+      stateful: True
+      critics: ["RotateToGoal", "Oscillation", "BaseObstacle", "GoalAlign", "PathAlign", "PathDist", "GoalDist"]
+      BaseObstacle.scale: 0.04
+      PathAlign.scale: 32.0
+      PathAlign.forward_point_distance: 0.15
+      GoalAlign.scale: 24.0
+      GoalAlign.forward_point_distance: 0.15
+      PathDist.scale: 32.0
+      GoalDist.scale: 24.0
+      RotateToGoal.scale: 32.0
+      RotateToGoal.slowing_factor: 5.0
+      RotateToGoal.lookahead_time: -1.0
+
+controller_server_rclcpp_node:
+  ros__parameters:
+    use_sim_time: False
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      global_frame: odom
+      robot_base_frame: base_footprint
+      use_sim_time: False
+      rolling_window: true
+      width: 4
+      height: 4
+      resolution: 0.05
+      robot_radius: 0.23
+      # 真机 3D 避障：启用 VoxelLayer 同时融合 2D 激光 (/scan) 与 3D 深度点云 (/camera/depth/color/points)
+      plugins: ["voxel_layer", "inflation_layer"]
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: True
+        publish_voxel_map: True
+        origin_z: 0.0
+        # Nav2 VoxelGrid 单列最多 16 个体素，0.08 * 16 = 1.28m，完整覆盖 0.05m ~ 1.2m 高度区间
+        z_resolution: 0.08
+        z_voxels: 16
+        max_obstacle_height: 1.2
+        unknown_threshold: 15
+        mark_threshold: 0
+        combination_method: 1
+        observation_sources: scan depth_points
+        scan:
+          topic: /scan
+          data_type: "LaserScan"
+          min_obstacle_height: 0.05
+          max_obstacle_height: 1.2
+          clearing: True
+          marking: True
+          obstacle_range: 5.0
+          raytrace_range: 6.0
+        depth_points:
+          topic: /camera/depth/color/points
+          data_type: "PointCloud2"
+          min_obstacle_height: 0.05
+          max_obstacle_height: 1.2
+          clearing: True
+          marking: True
+          obstacle_range: 3.5
+          raytrace_range: 4.0
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.45
+      always_send_full_costmap: True
+  local_costmap_client:
+    ros__parameters:
+      use_sim_time: False
+  local_costmap_rclcpp_node:
+    ros__parameters:
+      use_sim_time: False
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      update_frequency: 2.0
+      publish_frequency: 1.0
+      global_frame: map
+      robot_base_frame: base_footprint
+      use_sim_time: False
+      robot_radius: 0.23
+      resolution: 0.05
+      track_unknown_space: true
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: True
+        observation_sources: scan
+        scan:
+          topic: /scan
+          min_obstacle_height: 0.05
+          max_obstacle_height: 1.2
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          obstacle_range: 6.0
+          raytrace_range: 8.0
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_subscribe_transient_local: True
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 3.0
+        inflation_radius: 0.45
+      always_send_full_costmap: True
+  global_costmap_client:
+    ros__parameters:
+      use_sim_time: False
+  global_costmap_rclcpp_node:
+    ros__parameters:
+      use_sim_time: False
+
+map_server:
+  ros__parameters:
+    use_sim_time: False
+    yaml_filename: "/home/jetson/ros2_slam_ws/maps/courtyard_map.yaml"
+
+planner_server:
+  ros__parameters:
+    expected_planner_frequency: 4.0
+    use_sim_time: False
+    planner_plugins: ["GridBased", "Dijkstra"]
+    GridBased:
+      plugin: "nav2_navfn_planner/NavfnPlanner"
+      tolerance: 0.5
+      use_astar: true
+      allow_unknown: true
+    Dijkstra:
+      plugin: "nav2_navfn_planner/NavfnPlanner"
+      tolerance: 0.5
+      use_astar: false
+      allow_unknown: true
+
+planner_server_rclcpp_node:
+  ros__parameters:
+    use_sim_time: False
+
+recoveries_server:
+  ros__parameters:
+    costmap_topic: local_costmap/costmap_raw
+    footprint_topic: local_costmap/published_footprint
+    cycle_frequency: 10.0
+    recovery_plugins: ["spin", "back_up", "wait"]
+    spin:
+      plugin: "nav2_recoveries/Spin"
+    back_up:
+      plugin: "nav2_recoveries/BackUp"
+    wait:
+      plugin: "nav2_recoveries/Wait"
+    global_frame: odom
+    robot_base_frame: base_footprint
+    transform_timeout: 0.1
+    use_sim_time: false
+    simulate_ahead_time: 2.0
+    max_rotational_vel: 1.0
+    min_rotational_vel: 0.4
+    rotational_acc_lim: 3.0
+
+robot_state_publisher:
+  ros__parameters:
+    use_sim_time: False
