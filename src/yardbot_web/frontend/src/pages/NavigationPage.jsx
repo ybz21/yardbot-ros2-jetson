@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import MapCanvas from '../components/MapCanvas.jsx';
+import MjpegStream from '../components/MjpegStream.jsx';
 import { apiRequest, apiUrl } from '../api.js';
 
 const PRESET_ROUTE = [
@@ -28,20 +29,42 @@ export default function NavigationPage({
   const [selectedRouteIdx, setSelectedRouteIdx] = useState('');
   const [loopPatrol, setLoopPatrol] = useState(false);
   const [greetEnabled, setGreetEnabled] = useState(true);
+  const [ttsEnabled, setTtsEnabled] = useState(true);
+  const [ttsTesting, setTtsTesting] = useState(false);
   const [threshold, setThreshold] = useState(0.45);
   const [plannerId, setPlannerId] = useState('GridBased');
   const [controllerId, setControllerId] = useState('FollowPath');
-  const [camTick, setCamTick] = useState(Date.now());
+
+  // Stranger Webhook & Scheduled Patrol config (/api/v1/alerts/config)
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [webhookEnabled, setWebhookEnabled] = useState(false);
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduleIntervalMin, setScheduleIntervalMin] = useState(30);
+  const [savingAlerts, setSavingAlerts] = useState(false);
 
   const loadRoutes = async () => {
     const d = await apiRequest('/routes');
     setSavedRoutes(d.routes || []);
   };
 
+  const loadAlertsConfig = async () => {
+    const d = await apiRequest('/alerts/config');
+    if (d && d.ok !== false) {
+      const cfg = d.config || d;
+      if (typeof cfg.webhook_enabled === 'boolean') setWebhookEnabled(cfg.webhook_enabled);
+      if (typeof cfg.webhook_url === 'string') setWebhookUrl(cfg.webhook_url);
+      if (typeof cfg.schedule_enabled === 'boolean') setScheduleEnabled(cfg.schedule_enabled);
+      if (cfg.schedule_interval_min != null) {
+        const val = Number(cfg.schedule_interval_min);
+        if (!Number.isNaN(val) && val > 0) setScheduleIntervalMin(val);
+      }
+    }
+  };
+
   useEffect(() => {
     loadRoutes();
-    const timer = setInterval(() => setCamTick(Date.now()), 700);
-    return () => clearInterval(timer);
+    loadAlertsConfig();
   }, []);
 
   const handleAddWaypoint = (wx, wy) => {
@@ -74,6 +97,7 @@ export default function NavigationPage({
       waypoints,
       loop: loopPatrol,
       greet_enabled: greetEnabled,
+      tts_enabled: ttsEnabled,
       match_threshold: threshold,
       planner_id: plannerId,
       controller_id: controllerId,
@@ -118,10 +142,52 @@ export default function NavigationPage({
     showToast(`已载入路线「${savedRoutes[idx].name}」`);
   };
 
-  const updateFaceConfig = async (nextGreet, nextThresh) => {
+  const updateFaceConfig = async (nextGreet, nextTts, nextThresh) => {
     setGreetEnabled(nextGreet);
+    setTtsEnabled(nextTts);
     setThreshold(nextThresh);
-    await apiRequest('/faces/config', 'POST', { greet_enabled: nextGreet, match_threshold: nextThresh });
+    await apiRequest('/faces/config', 'POST', {
+      greet_enabled: nextGreet,
+      tts_enabled: nextTts,
+      match_threshold: nextThresh,
+    });
+  };
+
+  const testTtsGreeting = async () => {
+    setTtsTesting(true);
+    try {
+      const res = await apiRequest('/tts/test', 'POST', {
+        text: '你好，欢迎回家！我是 YardBot 智能庭院巡逻机器人。',
+      });
+      if (res.ok === false) {
+        showToast(res.error || '语音试听失败，请检查音频设备');
+      } else {
+        showToast(res.message || '🔊 正在播放语音打招呼试听...');
+      }
+    } finally {
+      setTtsTesting(false);
+    }
+  };
+
+  const saveAlertsConfig = async () => {
+    setSavingAlerts(true);
+    try {
+      const interval = Math.max(1, Math.min(1440, Number(scheduleIntervalMin) || 30));
+      setScheduleIntervalMin(interval);
+      const res = await apiRequest('/alerts/config', 'POST', {
+        webhook_enabled: webhookEnabled,
+        webhook_url: webhookUrl.trim(),
+        schedule_enabled: scheduleEnabled,
+        schedule_interval_min: interval,
+      });
+      if (res.ok === false) {
+        showToast(res.error || '保存告警与定时配置失败');
+      } else {
+        showToast(res.message || '已保存陌生人 Webhook 与定时巡逻配置');
+      }
+    } finally {
+      setSavingAlerts(false);
+    }
   };
 
   return (
@@ -163,7 +229,14 @@ export default function NavigationPage({
                   <a className="btn-sm link-btn" href="#/view/gazebo" target="_blank" rel="noreferrer">↗ 新页</a>
                 </div>
               </div>
-              <img className="feed-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${camTick}`} alt="Gazebo 3D View" onClick={() => onZoomView?.('gazebo')} style={{ cursor: 'zoom-in' }} />
+              <MjpegStream
+                className="feed-img"
+                src={apiUrl('/stream/gazebo')}
+                alt="Gazebo 3D View"
+                onClick={() => onZoomView?.('gazebo')}
+                style={{ cursor: 'zoom-in' }}
+                fallbackText="Gazebo 3D 连续流未就绪（请先启动仿真导航）"
+              />
             </div>
           )}
           <div className="feed-card">
@@ -174,7 +247,14 @@ export default function NavigationPage({
                 <a className="btn-sm link-btn" href="#/view/camera" target="_blank" rel="noreferrer">↗ 新页</a>
               </div>
             </div>
-            <img className="feed-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${camTick}`} alt="Robot Camera" onClick={() => onZoomView?.('camera')} style={{ cursor: 'zoom-in' }} />
+            <MjpegStream
+              className="feed-img"
+              src={apiUrl('/stream/camera')}
+              alt="Robot Camera"
+              onClick={() => onZoomView?.('camera')}
+              style={{ cursor: 'zoom-in' }}
+              fallbackText="前置摄像头视频流未就绪（请先启动仿真或摄像头驱动）"
+            />
           </div>
         </div>
       </div>
@@ -243,20 +323,111 @@ export default function NavigationPage({
             循环巡逻
           </label>
           <label className="chk">
-            <input type="checkbox" checked={greetEnabled} onChange={(e) => updateFaceConfig(e.target.checked, threshold)} />
+            <input
+              type="checkbox"
+              checked={greetEnabled}
+              onChange={(e) => updateFaceConfig(e.target.checked, ttsEnabled, threshold)}
+            />
             遇到熟人自动打招呼
           </label>
+          <div className="tts-row">
+            <label className="chk" style={{ marginBottom: 0 }}>
+              <input
+                type="checkbox"
+                checked={ttsEnabled}
+                onChange={(e) => updateFaceConfig(greetEnabled, e.target.checked, threshold)}
+              />
+              🔊 语音播报打招呼
+            </label>
+            <button
+              type="button"
+              className="btn-sm"
+              onClick={testTtsGreeting}
+              disabled={ttsTesting}
+            >
+              {ttsTesting ? '播报中...' : '试听'}
+            </button>
+          </div>
           <div className="range-row">
             <span>比对阈值（{appState?.face_backend || 'YuNet+SFace'}）：<b>{Math.round(threshold * 100)}%</b></span>
             <input
               type="range" min="0.30" max="0.90" step="0.02"
               value={threshold}
-              onChange={(e) => updateFaceConfig(greetEnabled, Number(e.target.value))}
+              onChange={(e) => updateFaceConfig(greetEnabled, ttsEnabled, Number(e.target.value))}
             />
           </div>
           <div className="btn-row">
             <button className="btn btn-success" onClick={startPatrol}>开始巡逻</button>
             <button className="btn btn-danger" onClick={stopPatrol}>急停</button>
+          </div>
+
+          <div className="alerts-collapse">
+            <button
+              type="button"
+              className="alerts-toggle"
+              onClick={() => setAlertsOpen((v) => !v)}
+              aria-expanded={alertsOpen}
+            >
+              <span>🔔 陌生人 Webhook 推送 &amp; 定时巡逻</span>
+              <span className="alerts-summary-pills">
+                <span className={`mini-pill ${webhookEnabled ? 'on' : ''}`}>
+                  Webhook {webhookEnabled ? '开' : '关'}
+                </span>
+                <span className={`mini-pill ${scheduleEnabled ? 'on' : ''}`}>
+                  {scheduleEnabled ? `每 ${scheduleIntervalMin}m` : '定时关'}
+                </span>
+                <span className="mono">{alertsOpen ? '▲' : '▼'}</span>
+              </span>
+            </button>
+            {alertsOpen && (
+              <div className="alerts-body">
+                <label className="chk" style={{ marginBottom: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={webhookEnabled}
+                    onChange={(e) => setWebhookEnabled(e.target.checked)}
+                  />
+                  启用陌生人告警 Webhook（钉钉 / 飞书 / 企微）
+                </label>
+                <div className="form-row" style={{ marginBottom: 8 }}>
+                  <input
+                    type="text"
+                    value={webhookUrl}
+                    onChange={(e) => setWebhookUrl(e.target.value)}
+                    placeholder="https://oapi.dingtalk.com/robot/send?access_token=..."
+                  />
+                </div>
+                <div className="alerts-schedule-row">
+                  <label className="chk" style={{ marginBottom: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={scheduleEnabled}
+                      onChange={(e) => setScheduleEnabled(e.target.checked)}
+                    />
+                    启用定时自动巡逻
+                  </label>
+                  <div className="interval-input-wrap">
+                    <span className="mono">间隔</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max="1440"
+                      value={scheduleIntervalMin}
+                      onChange={(e) => setScheduleIntervalMin(Number(e.target.value) || 1)}
+                    />
+                    <span className="mono">分钟</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm full-w"
+                  onClick={saveAlertsConfig}
+                  disabled={savingAlerts}
+                >
+                  {savingAlerts ? '保存中...' : '保存 Webhook 与定时配置'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

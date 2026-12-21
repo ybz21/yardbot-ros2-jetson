@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { apiRequest, apiUrl } from './api.js';
+import { apiRequest, apiUrl, copyToClipboard } from './api.js';
 import MappingPage from './pages/MappingPage.jsx';
 import NavigationPage from './pages/NavigationPage.jsx';
 import FacesPage from './pages/FacesPage.jsx';
 import HardwarePage from './pages/HardwarePage.jsx';
 import MapCanvas from './components/MapCanvas.jsx';
+import MjpegStream from './components/MjpegStream.jsx';
 
 const TABS = [
   { id: 'mapping', hash: '#/mapping', label: '🗺️ 1. 建图 (SLAM)' },
@@ -12,6 +13,33 @@ const TABS = [
   { id: 'faces', hash: '#/faces', label: '👤 3. 录入人脸 (熟人库)' },
   { id: 'hardware', hash: '#/hardware', label: '🔌 4. 真机检测与接入 (万能嗅探)' },
 ];
+
+const SIM_BOOT_STAGES = [
+  { id: 1, title: '1. 启动 Gazebo 3D' },
+  { id: 2, title: '2. 生成机器人与小猫' },
+  { id: 3, title: '3. 等待 /scan 与 /odom' },
+  { id: 4, title: '4. 就绪' },
+];
+
+function computeBootStage(sec, ready = false) {
+  if (ready) return 3;
+  if (sec < 5) return 0;
+  if (sec < 12) return 1;
+  return 2;
+}
+
+function normalizeCheckStatus(status) {
+  const s = String(status || '').toLowerCase();
+  if (['ok', 'pass', 'passed', 'green', 'healthy'].includes(s)) return 'ok';
+  if (['warn', 'warning', 'yellow', 'degraded'].includes(s)) return 'warn';
+  return 'error';
+}
+
+function statusBadgeLabel(norm) {
+  if (norm === 'ok') return '正常';
+  if (norm === 'warn') return '警告';
+  return '异常';
+}
 
 function parseHashRoute() {
   const raw = (window.location.hash || '').replace(/^#\/?/, '').split('?')[0].trim().toLowerCase();
@@ -35,24 +63,19 @@ export default function App() {
   const [liveMapUrl, setLiveMapUrl] = useState('');
   const [liveMapMeta, setLiveMapMeta] = useState(null);
   const [disconnected, setDisconnected] = useState(false);
-  const [simBoot, setSimBoot] = useState({ active: false, label: '', pct: 0, sec: 0 });
+  const [connMode, setConnMode] = useState('connecting'); // 'ws' | 'http' | 'connecting'
+  const [simBoot, setSimBoot] = useState({ active: false, label: '', pct: 0, sec: 0, stageIdx: 0, ready: false });
   const [toast, setToast] = useState('');
   const [logModal, setLogModal] = useState({ open: false, target: '', lines: [], meta: '' });
+  const [checkupModal, setCheckupModal] = useState({ open: false, loading: false, data: null, error: '' });
   const [zoomView, setZoomView] = useState(null);
-  const [zoomTick, setZoomTick] = useState(Date.now());
-
-  useEffect(() => {
-    const isMediaZoom = zoomView === 'gazebo' || zoomView === 'camera' || activeTab === 'view/gazebo' || activeTab === 'view/camera';
-    if (!isMediaZoom) return;
-    const t = setInterval(() => setZoomTick(Date.now()), 650);
-    return () => clearInterval(t);
-  }, [zoomView, activeTab]);
 
   useEffect(() => {
     const onEsc = (e) => {
       if (e.key === 'Escape') {
         setZoomView(null);
         setLogModal((m) => (m.open ? { ...m, open: false } : m));
+        setCheckupModal((m) => (m.open ? { ...m, open: false } : m));
       }
     };
     window.addEventListener('keydown', onEsc);
@@ -63,6 +86,8 @@ export default function App() {
   const lastLiveRefreshRef = useRef(0);
   const toastTimerRef = useRef(null);
   const bootTimerRef = useRef(null);
+  const bootHideTimerRef = useRef(null);
+  const simBootActiveRef = useRef(false);
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -104,49 +129,75 @@ export default function App() {
     refreshMaps();
   }, [refreshMaps]);
 
-  const startSimBoot = (label) => {
+  const stopSimBoot = useCallback((immediate = true) => {
     clearInterval(bootTimerRef.current);
+    clearTimeout(bootHideTimerRef.current);
+    if (immediate) {
+      simBootActiveRef.current = false;
+      setSimBoot({ active: false, label: '', pct: 0, sec: 0, stageIdx: 0, ready: false });
+      return;
+    }
+    // Briefly show stage 4 ("4. 就绪") before auto-collapsing
+    setSimBoot((prev) => (prev.active ? { ...prev, pct: 100, stageIdx: 3, ready: true } : prev));
+    bootHideTimerRef.current = setTimeout(() => {
+      simBootActiveRef.current = false;
+      setSimBoot({ active: false, label: '', pct: 0, sec: 0, stageIdx: 0, ready: false });
+    }, 900);
+  }, []);
+
+  const startSimBoot = useCallback((label) => {
+    clearInterval(bootTimerRef.current);
+    clearTimeout(bootHideTimerRef.current);
     const t0 = Date.now();
-    setSimBoot({ active: true, label, pct: 8, sec: 0 });
+    simBootActiveRef.current = true;
+    setSimBoot({ active: true, label, pct: 6, sec: 0, stageIdx: 0, ready: false });
     bootTimerRef.current = setInterval(() => {
       const sec = Math.floor((Date.now() - t0) / 1000);
-      const pct = Math.min(92, Math.round(8 + (sec / 15) * 84));
-      setSimBoot((prev) => (prev.active ? { ...prev, pct, sec } : prev));
+      const pct = Math.min(94, Math.round(6 + (sec / 22) * 88));
+      const stageIdx = computeBootStage(sec, false);
+      setSimBoot((prev) => (prev.active && !prev.ready ? { ...prev, pct, sec, stageIdx } : prev));
     }, 500);
-  };
+  }, []);
 
-  const stopSimBoot = () => {
-    clearInterval(bootTimerRef.current);
-    setSimBoot({ active: false, label: '', pct: 0, sec: 0 });
-  };
+  const applyIncomingState = useCallback((s) => {
+    setAppState(s);
+    if (failCountRef.current >= 3) {
+      setDisconnected(false);
+      showToast('已恢复与 Jetson 控制台的连接');
+    }
+    failCountRef.current = 0;
 
-  // Poll /api/v1/state every 1s
+    // Auto-collapse sim boot banner once /scan is online (or stack stopped / real mode)
+    const scanOnline = (s.sensors || []).some((x) => x.id === 'lidar' && x.ok);
+    if (simBootActiveRef.current) {
+      if (scanOnline) {
+        stopSimBoot(false);
+      } else if (s.active_stack === 'idle' || s.mode !== 'sim') {
+        stopSimBoot(true);
+      }
+    }
+
+    if (s.active_stack === 'mapping' && s.live_map_meta && Date.now() - lastLiveRefreshRef.current > 800) {
+      setLiveMapMeta(s.live_map_meta);
+      setLiveMapUrl(`${apiUrl('/map/live.png')}?t=${Date.now()}`);
+      lastLiveRefreshRef.current = Date.now();
+    }
+  }, [showToast, stopSimBoot]);
+
+  // WebSocket-first (/api/v1/ws/state) with automatic 1s HTTP polling fallback + WS reconnect
   useEffect(() => {
     let alive = true;
-    const poll = async () => {
+    let ws = null;
+    let httpTimer = null;
+    let wsReconnectTimer = null;
+
+    const pollHttpOnce = async () => {
       try {
         const resp = await fetch(apiUrl('/state'));
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const s = await resp.json();
         if (!alive) return;
-        setAppState(s);
-        if (failCountRef.current >= 3) {
-          setDisconnected(false);
-          showToast('已恢复与 Jetson 控制台的连接');
-        }
-        failCountRef.current = 0;
-
-        // Clear boot banner once /scan is online
-        const scanOnline = (s.sensors || []).some((x) => x.id === 'lidar' && x.ok);
-        if (scanOnline || s.active_stack === 'idle' || s.mode !== 'sim') {
-          stopSimBoot();
-        }
-
-        if (s.active_stack === 'mapping' && s.live_map_meta && Date.now() - lastLiveRefreshRef.current > 800) {
-          setLiveMapMeta(s.live_map_meta);
-          setLiveMapUrl(`${apiUrl('/map/live.png')}?t=${Date.now()}`);
-          lastLiveRefreshRef.current = Date.now();
-        }
+        applyIncomingState(s);
       } catch {
         failCountRef.current += 1;
         if (failCountRef.current >= 3 && alive) {
@@ -154,10 +205,90 @@ export default function App() {
         }
       }
     };
-    poll();
-    const id = setInterval(poll, 1000);
-    return () => { alive = false; clearInterval(id); };
-  }, [showToast]);
+
+    const startHttpFallback = () => {
+      if (!alive || httpTimer) return;
+      setConnMode('http');
+      pollHttpOnce();
+      httpTimer = setInterval(pollHttpOnce, 1000);
+    };
+
+    const stopHttpFallback = () => {
+      if (httpTimer) {
+        clearInterval(httpTimer);
+        httpTimer = null;
+      }
+    };
+
+    const scheduleWsReconnect = () => {
+      if (!alive || wsReconnectTimer) return;
+      wsReconnectTimer = setTimeout(() => {
+        wsReconnectTimer = null;
+        connectWs();
+      }, 3000);
+    };
+
+    const connectWs = () => {
+      if (!alive) return;
+      if (typeof window === 'undefined' || !('WebSocket' in window)) {
+        startHttpFallback();
+        return;
+      }
+      const wsProto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+      const wsUrl = `${wsProto}://${window.location.host}/api/v1/ws/state`;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        startHttpFallback();
+        scheduleWsReconnect();
+        return;
+      }
+
+      ws.onopen = () => {
+        if (!alive) return;
+        stopHttpFallback();
+        setConnMode('ws');
+      };
+
+      ws.onmessage = (ev) => {
+        if (!alive) return;
+        try {
+          const s = JSON.parse(ev.data);
+          applyIncomingState(s);
+        } catch {
+          // ignore malformed frames
+        }
+      };
+
+      ws.onerror = () => {
+        if (!alive) return;
+        startHttpFallback();
+      };
+
+      ws.onclose = () => {
+        if (!alive) return;
+        startHttpFallback();
+        scheduleWsReconnect();
+      };
+    };
+
+    // Fetch once immediately so UI paints without waiting for WS handshake, then establish WS
+    pollHttpOnce();
+    connectWs();
+
+    return () => {
+      alive = false;
+      stopHttpFallback();
+      clearTimeout(wsReconnectTimer);
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        try { ws.close(); } catch { /* noop */ }
+      }
+    };
+  }, [applyIncomingState]);
 
   const setMode = async (mode) => {
     const res = await apiRequest('/mode', 'POST', { mode });
@@ -167,7 +298,7 @@ export default function App() {
   };
 
   const stopStack = async () => {
-    stopSimBoot();
+    stopSimBoot(true);
     const res = await apiRequest('/stack/stop', 'POST', {});
     showToast(res.message || '已停止任务栈');
   };
@@ -182,6 +313,54 @@ export default function App() {
       lines: lines.length ? lines : ['暂无驱动日志输出（请先启动对应硬件驱动）'],
       meta: `${lines.length} 行 · ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`,
     });
+  };
+
+  const runSystemCheckup = async () => {
+    setCheckupModal({ open: true, loading: true, data: null, error: '' });
+    try {
+      const res = await apiRequest('/system/checkup');
+      if (res && Array.isArray(res.checks)) {
+        setCheckupModal({ open: true, loading: false, data: res, error: '' });
+      } else {
+        setCheckupModal({
+          open: true,
+          loading: false,
+          data: null,
+          error: res?.error || '未能获取系统体检结果，请确认后端服务已启动',
+        });
+      }
+    } catch (err) {
+      setCheckupModal({
+        open: true,
+        loading: false,
+        data: null,
+        error: String(err?.message || '系统体检请求失败'),
+      });
+    }
+  };
+
+  const copyCheckupReport = async () => {
+    const d = checkupModal.data;
+    if (!d) return;
+    const checks = d.checks || [];
+    const lines = [
+      '# YardBot 系统体检报告',
+      `- 总体状态: ${d.overall || (d.ok ? 'ok' : 'warn')}`,
+      `- 检查时间: ${d.timestamp || new Date().toLocaleString('zh-CN', { hour12: false })}`,
+      `- 运行模式: ${appState?.mode || 'sim'} · 任务栈: ${appState?.active_stack || 'idle'} · 连接方式: ${connMode.toUpperCase()}`,
+      '',
+      '## 检查项明细',
+      ...checks.map((c, idx) => {
+        const norm = normalizeCheckStatus(c.status);
+        const icon = norm === 'ok' ? '🟢' : norm === 'warn' ? '🟡' : '🔴';
+        const hint = c.fix_hint ? `\n  - 修复建议: ${c.fix_hint}` : '';
+        return `${idx + 1}. ${icon} **${c.name}** (\`${c.id || '-'}\`) [${statusBadgeLabel(norm)}]\n  - 详情: ${c.detail || '-'}${hint}`;
+      }),
+      '',
+      '请根据以上 YardBot 系统体检报告，帮我定位异常项并给出一步步修复命令。',
+    ];
+    const ok = await copyToClipboard(lines.join('\n'));
+    showToast(ok ? '已复制体检报告！可直接粘贴给 AI 助手排查' : '复制失败，请手动复制');
   };
 
   const sys = appState?.sys || {};
@@ -222,15 +401,29 @@ export default function App() {
             />
           )}
           {vtype === 'gazebo' && (
-            <img className="popout-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${zoomTick}`} alt="Gazebo 3D Fullscreen" />
+            <MjpegStream
+              className="popout-img"
+              src={apiUrl('/stream/gazebo')}
+              alt="Gazebo 3D Fullscreen"
+              fallbackText="Gazebo 3D 连续流未就绪（请先在主控制台启动仿真任务）"
+            />
           )}
           {vtype === 'camera' && (
-            <img className="popout-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${zoomTick}`} alt="Camera Fullscreen" />
+            <MjpegStream
+              className="popout-img"
+              src={apiUrl('/stream/camera')}
+              alt="Camera Fullscreen"
+              fallbackText="前置摄像头视频流未就绪（请先启动仿真或摄像头驱动）"
+            />
           )}
         </div>
       </div>
     );
   }
+
+  const checkupOverallNorm = checkupModal.data
+    ? normalizeCheckStatus(checkupModal.data.overall || (checkupModal.data.ok ? 'ok' : 'warn'))
+    : 'warn';
 
   return (
     <div className="app-shell">
@@ -259,10 +452,16 @@ export default function App() {
           </button>
         </div>
 
-        <div className="sys-pill">
-          RAM {sys.ram_used_mb || 0}/{sys.ram_total_mb || 6833}MB | CPU {sys.cpu_temp_c || 0}°C | Load {sys.load1 || 0}
-          {' · '}
-          <a href="/docs" target="_blank" rel="noreferrer" style={{ color: '#79c0ff', textDecoration: 'none' }}>API Docs</a>
+        <div className="topbar-controls">
+          <div className="sys-pill">
+            <span className={`conn-dot ${connMode}`} title={connMode === 'ws' ? 'WebSocket 实时推送' : 'HTTP 1s 轮询降级'} />
+            RAM {sys.ram_used_mb || 0}/{sys.ram_total_mb || 6833}MB | CPU {sys.cpu_temp_c || 0}°C | Load {sys.load1 || 0}
+            {' · '}
+            <a href="/docs" target="_blank" rel="noreferrer" style={{ color: '#79c0ff', textDecoration: 'none' }}>API Docs</a>
+          </div>
+          <button className="btn-checkup" onClick={runSystemCheckup}>
+            🩺 系统体检
+          </button>
         </div>
       </header>
 
@@ -298,7 +497,26 @@ export default function App() {
         <div className="sim-boot-banner">
           <div className="sim-boot-top">
             <span>{simBoot.label}</span>
-            <span className="mono">预计 8~15 秒 · 已等待 {simBoot.sec}s</span>
+            <span className="mono">
+              {simBoot.ready ? '✅ /scan 已上线 · 仿真就绪' : `预计 15~25 秒 · 已等待 ${simBoot.sec}s`}
+            </span>
+          </div>
+          <div className="sim-boot-stages">
+            {SIM_BOOT_STAGES.map((st, idx) => {
+              const stateCls = simBoot.ready || idx < simBoot.stageIdx
+                ? 'done'
+                : idx === simBoot.stageIdx
+                  ? 'active'
+                  : 'pending';
+              return (
+                <div key={st.id} className={`boot-stage ${stateCls}`}>
+                  <span className="boot-stage-dot">
+                    {stateCls === 'done' ? '✓' : st.id}
+                  </span>
+                  <span className="boot-stage-text">{st.title}</span>
+                </div>
+              );
+            })}
           </div>
           <div className="sim-boot-track">
             <div className="sim-boot-bar-fill" style={{ width: `${simBoot.pct}%` }} />
@@ -344,6 +562,79 @@ export default function App() {
         {activeTab === 'hardware' && <HardwarePage onOpenLogs={openLogs} showToast={showToast} />}
       </main>
 
+      {checkupModal.open && (
+        <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) setCheckupModal((m) => ({ ...m, open: false })); }}>
+          <div className="modal-dialog modal-checkup" role="dialog" aria-modal="true">
+            <div className="modal-hdr">
+              <div>
+                <span>🩺 YardBot 系统一键体检</span>
+                {checkupModal.data?.timestamp && (
+                  <span className="mono" style={{ marginLeft: 10 }}>{checkupModal.data.timestamp}</span>
+                )}
+              </div>
+              <div className="btn-row" style={{ marginBottom: 0 }}>
+                {checkupModal.data && (
+                  <button className="btn btn-primary btn-sm" onClick={copyCheckupReport}>
+                    📋 复制体检报告给 AI
+                  </button>
+                )}
+                <button className="btn btn-outline btn-sm" onClick={runSystemCheckup} disabled={checkupModal.loading}>
+                  重新体检
+                </button>
+                <button className="btn btn-danger btn-sm" onClick={() => setCheckupModal((m) => ({ ...m, open: false }))}>
+                  关闭 (Esc)
+                </button>
+              </div>
+            </div>
+            <div className="checkup-body">
+              {checkupModal.loading && (
+                <div className="checkup-loading">正在执行系统环境、ROS 2、传感器与模型全面体检...</div>
+              )}
+              {!checkupModal.loading && checkupModal.error && (
+                <div className="checkup-summary error">
+                  <span className="status-badge error">异常</span>
+                  <span>{checkupModal.error}</span>
+                </div>
+              )}
+              {!checkupModal.loading && checkupModal.data && (
+                <>
+                  <div className={`checkup-summary ${checkupOverallNorm}`}>
+                    <span className={`status-badge ${checkupOverallNorm}`}>
+                      总体：{statusBadgeLabel(checkupOverallNorm)}
+                    </span>
+                    <span className="checkup-summary-text">
+                      共检查 {(checkupModal.data.checks || []).length} 项 ·
+                      正常 {(checkupModal.data.checks || []).filter((c) => normalizeCheckStatus(c.status) === 'ok').length} ·
+                      警告 {(checkupModal.data.checks || []).filter((c) => normalizeCheckStatus(c.status) === 'warn').length} ·
+                      异常 {(checkupModal.data.checks || []).filter((c) => normalizeCheckStatus(c.status) === 'error').length}
+                    </span>
+                  </div>
+                  <div className="checkup-list">
+                    {(checkupModal.data.checks || []).map((item, idx) => {
+                      const norm = normalizeCheckStatus(item.status);
+                      return (
+                        <div key={item.id || idx} className={`checkup-item ${norm}`}>
+                          <div className="checkup-item-hdr">
+                            <span className="checkup-item-name">{item.name}</span>
+                            <span className={`status-badge ${norm}`}>{statusBadgeLabel(norm)}</span>
+                          </div>
+                          <div className="checkup-item-detail">{item.detail}</div>
+                          {item.fix_hint && (
+                            <div className="checkup-fix-hint">
+                              <b>修复建议：</b>{item.fix_hint}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {logModal.open && (
         <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) setLogModal({ ...logModal, open: false }); }}>
           <div className="modal-dialog" role="dialog" aria-modal="true">
@@ -386,10 +677,20 @@ export default function App() {
                 />
               )}
               {zoomView === 'gazebo' && (
-                <img className="popout-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${zoomTick}`} alt="Gazebo Zoom" />
+                <MjpegStream
+                  className="popout-img"
+                  src={apiUrl('/stream/gazebo')}
+                  alt="Gazebo Zoom"
+                  fallbackText="Gazebo 3D 连续流未就绪（请先启动仿真任务）"
+                />
               )}
               {zoomView === 'camera' && (
-                <img className="popout-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${zoomTick}`} alt="Camera Zoom" />
+                <MjpegStream
+                  className="popout-img"
+                  src={apiUrl('/stream/camera')}
+                  alt="Camera Zoom"
+                  fallbackText="前置摄像头视频流未就绪（请先启动仿真或摄像头驱动）"
+                />
               )}
             </div>
           </div>

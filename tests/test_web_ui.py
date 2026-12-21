@@ -63,6 +63,76 @@ class TestReactFrontend(unittest.TestCase):
         ):
             self.assertIn(endpoint, hw_jsx)
 
+    def test_mjpeg_streams_replace_snapshot_polling_with_error_fallback(self):
+        mjpeg_comp = os.path.join(SRC_DIR, 'components', 'MjpegStream.jsx')
+        self.assertTrue(os.path.isfile(mjpeg_comp), 'MjpegStream.jsx fallback component missing')
+        with open(mjpeg_comp, 'r', encoding='utf-8') as f:
+            mjpeg_src = f.read()
+        self.assertIn('onError', mjpeg_src)
+
+        checks = {
+            os.path.join(SRC_DIR, 'App.jsx'): ("apiUrl('/stream/camera')", "apiUrl('/stream/gazebo')"),
+            os.path.join(SRC_DIR, 'pages', 'MappingPage.jsx'): ("apiUrl('/stream/camera')", "apiUrl('/stream/gazebo')"),
+            os.path.join(SRC_DIR, 'pages', 'NavigationPage.jsx'): ("apiUrl('/stream/camera')", "apiUrl('/stream/gazebo')"),
+            os.path.join(SRC_DIR, 'pages', 'HardwarePage.jsx'): ("apiUrl('/stream/camera')",),
+        }
+        for filepath, expected_urls in checks.items():
+            with open(filepath, 'r', encoding='utf-8') as f:
+                content = f.read()
+            for url in expected_urls:
+                self.assertIn(url, content, f'{url} missing in {os.path.basename(filepath)}')
+            self.assertNotIn(
+                '/camera/snapshot.jpg',
+                content,
+                f'Legacy camera snapshot polling still present in {os.path.basename(filepath)}',
+            )
+            self.assertNotIn(
+                '/gazebo/snapshot.jpg',
+                content,
+                f'Legacy gazebo snapshot polling still present in {os.path.basename(filepath)}',
+            )
+
+    def test_websocket_state_fallback_staged_boot_and_system_checkup(self):
+        with open(os.path.join(SRC_DIR, 'App.jsx'), 'r', encoding='utf-8') as f:
+            app_jsx = f.read()
+
+        # WebSocket-first + HTTP /state fallback
+        self.assertIn('/api/v1/ws/state', app_jsx)
+        self.assertIn('new WebSocket', app_jsx)
+        self.assertIn("apiUrl('/state')", app_jsx)
+
+        # 4-stage simulation boot progress bar
+        for stage_text in (
+            '1. 启动 Gazebo 3D',
+            '2. 生成机器人与小猫',
+            '3. 等待 /scan 与 /odom',
+            '4. 就绪',
+        ):
+            self.assertIn(stage_text, app_jsx)
+
+        # Topbar system checkup modal & copy-to-AI report
+        self.assertIn('/system/checkup', app_jsx)
+        self.assertIn('🩺 系统体检', app_jsx)
+        self.assertIn('复制体检报告给 AI', app_jsx)
+
+    def test_tts_greeting_and_stranger_webhook_schedule_config(self):
+        with open(os.path.join(SRC_DIR, 'pages', 'NavigationPage.jsx'), 'r', encoding='utf-8') as f:
+            nav_jsx = f.read()
+
+        for token in (
+            '/faces/config',
+            'tts_enabled',
+            '/tts/test',
+            '语音播报打招呼',
+            '试听',
+            '/alerts/config',
+            'webhook_enabled',
+            'webhook_url',
+            'schedule_enabled',
+            'schedule_interval_min',
+        ):
+            self.assertIn(token, nav_jsx, f'{token} missing in NavigationPage.jsx')
+
 
 if __name__ == '__main__':
     unittest.main()
