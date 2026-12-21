@@ -649,6 +649,14 @@ class TestUniversalSnifferExtensions(unittest.TestCase):
             self.assertIn(expected_pkg, cmd)
             self.assertIn('frame_id:=laser_link' if brand != 'hokuyo' else 'laser_frame_id:=laser_link', cmd)
 
+    def test_multi_camera_csi_pipeline_and_types(self):
+        pipe = camera_driver.build_csi_gstreamer_pipeline(sensor_id=1, width=1280, height=720, fps=30, flip_method=2)
+        self.assertIn('nvarguscamerasrc sensor-id=1', pipe)
+        self.assertIn('width=(int)1280', pipe)
+        self.assertIn('flip-method=2', pipe)
+        for ctype in ('usb_v4l2', 'jetson_csi', 'rtsp', 'realsense', 'orbbec'):
+            self.assertIn(ctype, camera_driver.CAMERA_TYPES)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -75,7 +75,7 @@ os.makedirs(EVENT_SNAP_DIR, exist_ok=True)
 HW_TARGETS = ('camera', 'lidar', 'chassis')
 LOG_TARGETS = ('camera', 'lidar', 'chassis', 'stack')
 DEFAULT_HW_CONFIG = {
-    'camera': {'enabled': True, 'device': '/dev/video0', 'width': 640, 'height': 480, 'fps': 15},
+    'camera': {'enabled': True, 'camera_type': 'usb_v4l2', 'device': '/dev/video0', 'rtsp_url': '', 'sensor_id': 0, 'flip_method': 0, 'width': 640, 'height': 480, 'fps': 15},
     'lidar': {'enabled': True, 'brand': 'rplidar', 'port': '/dev/ttyUSB0', 'baudrate': 115200},
     'chassis': {'enabled': True, 'protocol': 'uart', 'port': '/dev/ttyTHS0', 'baudrate': 115200},
 }
@@ -1465,14 +1465,34 @@ class ProcessController:
         env['PYTHONNOUSERSITE'] = '1'
         env['RMW_IMPLEMENTATION'] = 'rmw_cyclonedds_cpp'
         if target == 'camera':
+            cam_type = str(cfg.get('camera_type', 'usb_v4l2')).strip() or 'usb_v4l2'
             dev = cfg.get('device', '/dev/video0')
+            rtsp_url = str(cfg.get('rtsp_url', '')).strip()
+            sensor_id = int(cfg.get('sensor_id', 0))
+            flip_method = int(cfg.get('flip_method', 0))
             w = int(cfg.get('width', 640))
             h = int(cfg.get('height', 480))
             fps = int(cfg.get('fps', 15))
             script = os.path.join(HW_DIR, 'camera_driver.py')
-            cmd = f'python3 {script} --ros-args -p device:={dev} -p width:={w} -p height:={h} -p fps:={fps}'
-            label = f'真实摄像头驱动 ({dev} {w}x{h}@{fps}fps)'
-            persisted = {'enabled': bool(cfg.get('enabled', True)), 'device': dev, 'width': w, 'height': h, 'fps': fps}
+            cmd = (
+                f'python3 {script} --ros-args '
+                f'-p camera_type:={cam_type} -p device:={dev} -p rtsp_url:="{rtsp_url}" '
+                f'-p sensor_id:={sensor_id} -p flip_method:={flip_method} '
+                f'-p width:={w} -p height:={h} -p fps:={fps}'
+            )
+            src_disp = rtsp_url if cam_type == 'rtsp' else (f'CSI-{sensor_id}' if cam_type == 'jetson_csi' else dev)
+            label = f'真实摄像头驱动 [{cam_type}] ({src_disp} {w}x{h}@{fps}fps)'
+            persisted = {
+                'enabled': bool(cfg.get('enabled', True)),
+                'camera_type': cam_type,
+                'device': dev,
+                'rtsp_url': rtsp_url,
+                'sensor_id': sensor_id,
+                'flip_method': flip_method,
+                'width': w,
+                'height': h,
+                'fps': fps,
+            }
         elif target == 'lidar':
             brand = cfg.get('brand', 'rplidar')
             port = cfg.get('port', '/dev/ttyUSB0')

@@ -4,7 +4,11 @@ import { apiRequest, apiUrl, copyToClipboard } from '../api.js';
 
 export default function HardwarePage({ onOpenLogs, showToast }) {
   const [sniff, setSniff] = useState({ cameras: [], lidars: [], chassis: [], usb_devices: [], extra_sensors: {}, running: {} });
+  const [camType, setCamType] = useState('usb_v4l2');
   const [camDev, setCamDev] = useState('/dev/video0');
+  const [camRtsp, setCamRtsp] = useState('');
+  const [camCsiId, setCamCsiId] = useState('0');
+  const [camFlip, setCamFlip] = useState('0');
   const [camRes, setCamRes] = useState('640x480');
   const [lidarPort, setLidarPort] = useState('/dev/ttyUSB0');
   const [lidarBrand, setLidarBrand] = useState('rplidar');
@@ -19,7 +23,11 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
   const applyConfigObj = (cfg) => {
     if (!cfg) return;
     if (cfg.camera) {
+      if (cfg.camera.camera_type) setCamType(cfg.camera.camera_type);
       if (cfg.camera.device) setCamDev(cfg.camera.device);
+      if (cfg.camera.rtsp_url !== undefined) setCamRtsp(cfg.camera.rtsp_url);
+      if (cfg.camera.sensor_id !== undefined) setCamCsiId(String(cfg.camera.sensor_id));
+      if (cfg.camera.flip_method !== undefined) setCamFlip(String(cfg.camera.flip_method));
       if (cfg.camera.width && cfg.camera.height) setCamRes(`${cfg.camera.width}x${cfg.camera.height}`);
     }
     if (cfg.lidar) {
@@ -51,7 +59,17 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
   const getFormPayload = () => {
     const [w, h] = camRes.split('x').map(Number);
     return {
-      camera: { enabled: true, device: camDev, width: w || 640, height: h || 480, fps: 15 },
+      camera: {
+        enabled: true,
+        camera_type: camType,
+        device: camDev,
+        rtsp_url: camRtsp,
+        sensor_id: Number(camCsiId) || 0,
+        flip_method: Number(camFlip) || 0,
+        width: w || 640,
+        height: h || 480,
+        fps: 15,
+      },
       lidar: { enabled: true, port: lidarPort, brand: lidarBrand, baudrate: Number(lidarBaud) || 115200 },
       chassis: { enabled: true, port: chassisPort, protocol: chassisProto, baudrate: 115200 },
     };
@@ -276,14 +294,45 @@ export default function HardwarePage({ onOpenLogs, showToast }) {
             )) : <div className="mono">未嗅探到 /dev/video* 物理摄像头</div>}
           </div>
           <div className="form-row" style={{ margin: '8px 0' }}>
-            <select value={camDev} onChange={(e) => setCamDev(e.target.value)}>
-              {camOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+            <select value={camType} onChange={(e) => setCamType(e.target.value)}>
+              <option value="usb_v4l2">USB 免驱摄像头 (V4L2)</option>
+              <option value="jetson_csi">Jetson MIPI CSI (IMX219/477)</option>
+              <option value="rtsp">网络 IP / 手机 RTSP 摄像头</option>
+              <option value="realsense">Intel RealSense (D435/D455)</option>
+              <option value="orbbec">奥比中光 Orbbec (Astra/Gemini)</option>
             </select>
-            <select value={camRes} onChange={(e) => setCamRes(e.target.value)} style={{ maxWidth: 120 }}>
+            <select value={camRes} onChange={(e) => setCamRes(e.target.value)} style={{ maxWidth: 115 }}>
               <option value="640x480">640×480</option>
               <option value="1280x720">1280×720</option>
             </select>
           </div>
+          {camType === 'rtsp' ? (
+            <div className="form-row" style={{ marginBottom: 8 }}>
+              <input
+                type="text"
+                value={camRtsp}
+                onChange={(e) => setCamRtsp(e.target.value)}
+                placeholder="rtsp://admin:123456@192.168.1.100:554/h264"
+              />
+            </div>
+          ) : camType === 'jetson_csi' ? (
+            <div className="form-row" style={{ marginBottom: 8 }}>
+              <select value={camCsiId} onChange={(e) => setCamCsiId(e.target.value)}>
+                <option value="0">CSI 接口 0 (CAM0)</option>
+                <option value="1">CSI 接口 1 (CAM1)</option>
+              </select>
+              <select value={camFlip} onChange={(e) => setCamFlip(e.target.value)}>
+                <option value="0">画面正常 (0°)</option>
+                <option value="2">倒装旋转 (180°)</option>
+              </select>
+            </div>
+          ) : (
+            <div className="form-row" style={{ marginBottom: 8 }}>
+              <select value={camDev} onChange={(e) => setCamDev(e.target.value)}>
+                {camOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+              </select>
+            </div>
+          )}
           <div className="btn-row">
             <button className="btn btn-success" onClick={() => startHw('camera')}>启动摄像头驱动</button>
             <button className="btn btn-outline" onClick={() => stopHw('camera')}>停止</button>
