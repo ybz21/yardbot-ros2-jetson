@@ -249,15 +249,19 @@ class TestHardwareSniffer(unittest.TestCase):
     def test_sniff_all_structure(self):
         result = hardware_sniffer.sniff_all()
         self.assertIsInstance(result, dict)
-        self.assertEqual(set(result.keys()), {'cameras', 'lidars', 'chassis'})
+        self.assertTrue({'cameras', 'lidars', 'chassis', 'usb_devices', 'extra_sensors', 'recommended_config', 'summary'}.issubset(result.keys()))
         self.assertIsInstance(result['cameras'], list)
         self.assertIsInstance(result['lidars'], list)
         self.assertIsInstance(result['chassis'], list)
+        self.assertIsInstance(result['usb_devices'], list)
+        self.assertIsInstance(result['extra_sensors'], dict)
 
     def test_missing_sys_paths_never_raise(self):
         with mock.patch.object(hardware_sniffer.glob, 'glob', side_effect=OSError('no /sys')):
             result = hardware_sniffer.sniff_all()
-            self.assertEqual(result, {'cameras': [], 'lidars': [], 'chassis': []})
+            self.assertEqual(result['cameras'], [])
+            self.assertEqual(result['lidars'], [])
+            self.assertEqual(result['chassis'], [])
 
         info, meta = hardware_sniffer._usb_info_for_tty('/dev/nonexistent_tty999')
         self.assertIn('内置串口', info)
@@ -568,6 +572,69 @@ class TestCameraDriver(unittest.TestCase):
             yuyv_cap.release.assert_called()
 
             node.destroy_node()
+
+
+class TestUniversalSnifferExtensions(unittest.TestCase):
+    def test_classify_usb_device_fingerprints(self):
+        c1 = hardware_sniffer.classify_usb_device('8086', '0b07', 'Intel RealSense D435')
+        self.assertEqual(c1['category'], 'camera')
+        self.assertEqual(c1['confidence'], 'high')
+
+        c2 = hardware_sniffer.classify_usb_device('10c4', 'ea60', 'CP2102 USB to UART')
+        self.assertEqual(c2['category'], 'lidar')
+
+        c3 = hardware_sniffer.classify_usb_device('0483', '5740', 'STM32 Virtual COM')
+        self.assertEqual(c3['category'], 'chassis')
+
+        c4 = hardware_sniffer.classify_usb_device('1546', '01a8', 'u-blox GNSS')
+        self.assertEqual(c4['category'], 'gps')
+
+    def test_recommend_config_avoids_port_collision(self):
+        report = {
+            'cameras': [{'device': '/dev/video0', 'index': 0, 'name': 'Logitech C920', 'readable': True}],
+            'lidars': [
+                {'device': '/dev/ttyUSB0', 'usb_vid': '10c4', 'category': 'lidar', 'readable': True, 'recommended_brand': 'rplidar', 'recommended_baudrate': 115200, 'role_guess': '2D 激光雷达'},
+            ],
+            'chassis': [
+                {'device': '/dev/ttyUSB0', 'type': 'UART/Serial', 'usb_vid': '10c4', 'readable': True},
+                {'device': '/dev/ttyTHS0', 'type': 'UART/Serial', 'usb_vid': '', 'readable': True, 'role_guess': '板载 UART'},
+            ],
+        }
+        rec = hardware_sniffer.recommend_config(report)
+        self.assertEqual(rec['camera']['device'], '/dev/video0')
+        self.assertEqual(rec['lidar']['port'], '/dev/ttyUSB0')
+        self.assertEqual(rec['chassis']['port'], '/dev/ttyTHS0')
+        self.assertEqual(rec['chassis']['protocol'], 'uart')
+        self.assertEqual(len(rec['reasons']), 3)
+
+    def test_diff_snapshots_detects_newly_plugged_sensor(self):
+        before = {'cameras': [], 'lidars': [], 'chassis': [], 'usb_devices': []}
+        after = {
+            'cameras': [],
+            'lidars': [{'device': '/dev/ttyUSB1', 'info': 'CP2102 (10c4:ea60)', 'category': 'lidar', 'role_guess': '2D 激光雷达'}],
+            'chassis': [],
+            'usb_devices': [{'bus_id': '1-2', 'vid_pid': '10c4:ea60', 'product': 'CP2102', 'category': 'lidar', 'role_guess': '2D 激光雷达'}],
+        }
+        diff = hardware_sniffer.diff_snapshots(before, after)
+        self.assertEqual(len(diff['added']), 2)
+        self.assertEqual(len(diff['removed']), 0)
+        self.assertIn('/dev/ttyUSB1', diff['summary'])
+
+    def test_generate_ai_prompt_contains_contracts_and_devices(self):
+        report = {
+            'cameras': [{'device': '/dev/video0', 'name': 'USB Cam', 'status': '可用'}],
+            'lidars': [{'device': '/dev/ttyUSB0', 'info': 'CP2102', 'status': '可读写'}],
+            'chassis': [],
+            'usb_devices': [],
+            'extra_sensors': {'audio': [], 'network': [], 'i2c': [], 'gpio_spi': []},
+            'recommended_config': {'reasons': ['摄像头推荐 /dev/video0']},
+        }
+        prompt = hardware_sniffer.generate_ai_prompt(report, user_goal='接入 LD19 雷达')
+        self.assertIn('接入 LD19 雷达', prompt)
+        self.assertIn('/dev/video0', prompt)
+        self.assertIn('/dev/ttyUSB0', prompt)
+        self.assertIn('src/hardware_drivers/lidar_driver.py', prompt)
+        self.assertIn('python3 -m unittest discover -s tests -v', prompt)
 
 
 if __name__ == '__main__':

@@ -259,14 +259,23 @@
   <main id="tab-hardware" class="tab-panel">
     <div class="panel" style="margin-bottom:14px;">
       <div class="panel-hdr">
-        <span>真实硬件接入中心（预留 3 大标准驱动入口：摄像头 · 激光雷达 · 车身控制）</span>
+        <span>万能传感器探测与真实硬件接入中心（摄像头 · 激光雷达 · 底盘 · USB/I2C/音频/网口）</span>
         <div class="btn-row" style="margin-bottom:0;">
-          <button class="btn btn-primary" onclick="sniffHardware()">一键嗅探全部硬件设备</button>
+          <button class="btn btn-primary" onclick="sniffHardware()">一键万能探测</button>
+          <button class="btn btn-outline" onclick="autoApplyHwConfig()">自动填入推荐配置</button>
           <button class="btn btn-success" onclick="bringupAllHw()">一键启动全部真机驱动</button>
           <button class="btn btn-danger" onclick="stopAllHw()">全部停止</button>
         </div>
       </div>
-      <p class="mono">插入 USB 摄像头、串口激光雷达或底盘串口/CAN 后点击「一键嗅探」，即可查看设备列表、启动对应 ROS 2 驱动，并直接切到顶部「物理世界 (真机)」执行建图与 Nav2 避障巡逻。</p>
+      <p class="mono">不懂 Linux 串口号也没关系：直接把传感器插到 Jetson 上，点「一键万能探测」或用下方「插拔识别向导」自动找出新插的设备；需要二次改驱动时点「复制 AI 诊断包」直接粘贴给 Cursor / ChatGPT 即可。</p>
+      <div class="vibe-wizard-bar">
+        <span class="vibe-badge">小白 / Vibe Coder 快捷向导</span>
+        <button class="btn btn-outline btn-sm" onclick="captureDiffBaseline()">① 插线前拍快照</button>
+        <button class="btn btn-primary btn-sm" onclick="compareDiffSnapshot()">② 插线后找新设备</button>
+        <button class="btn btn-outline btn-sm" onclick="copyAiHardwarePrompt()">📋 复制 AI 助手诊断包</button>
+        <span id="hw-diff-status" class="mono">提示：不知道哪个口是雷达/底盘？先点 ①，再插上线，再点 ② 即可高亮标出！</span>
+      </div>
+      <div id="hw-diff-result" class="hw-diff-box hidden"></div>
     </div>
 
     <div class="grid-hw">
@@ -350,6 +359,27 @@
           <button class="btn btn-danger" onclick="teleop(0, 0)">急停</button>
         </div>
         <p class="mono" style="margin-top:10px;line-height:1.5;">驱动代码位置：<code>src/hardware_drivers/chassis_driver.py</code><br/>已预留 STM32/CAN 协议编码钩子 <code>encode_uart_frame()</code>，自动发布 <code>/odom</code> 与 TF。</p>
+      </div>
+    </div>
+
+    <div class="panel" id="hw-universal-panel" style="margin-top:14px;">
+      <div class="panel-hdr">
+        <span>全总线万能探测视图（USB 设备指纹 · 音频/语音播报 · I2C 传感器 · 网口雷达/RTSP · GPIO/SPI）</span>
+        <span id="hw-universal-summary" class="mono">点击上方「一键万能探测」刷新</span>
+      </div>
+      <div class="grid-universal">
+        <div>
+          <div class="uni-title">🔌 全部 USB 外设指纹</div>
+          <div id="hw-list-usb" class="hw-list">等待探测...</div>
+        </div>
+        <div>
+          <div class="uni-title">🔊 音频 / 语音播报 &amp; 🌐 网口（Livox/RTSP）</div>
+          <div id="hw-list-net-audio" class="hw-list">等待探测...</div>
+        </div>
+        <div>
+          <div class="uni-title">🧭 I2C 传感器（IMU/舵机板）&amp; GPIO/SPI</div>
+          <div id="hw-list-i2c" class="hw-list">等待探测...</div>
+        </div>
       </div>
     </div>
 

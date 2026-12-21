@@ -155,6 +155,17 @@ class TestWebUI(unittest.TestCase):
         self.assertIn('isEditableElement', self.js_functions)
         self.assertIn('/api/teleop', self.js)
 
+        # Universal Sensor Sniffer & Vibe Coder Wizard in Tab 4
+        self.assertIn('/api/hardware/diff/baseline', self.js)
+        self.assertIn('/api/hardware/diff/compare', self.js)
+        self.assertIn('/api/hardware/ai_prompt', self.js)
+        self.assertIn('/api/hardware/auto_apply', self.js)
+        self.assertIn('hw-universal-panel', self.inspector.ids)
+        self.assertIn('captureDiffBaseline()', self.html)
+        self.assertIn('compareDiffSnapshot()', self.html)
+        self.assertIn('copyAiHardwarePrompt()', self.html)
+        self.assertIn('autoApplyHwConfig()', self.html)
+
 
 if __name__ == '__main__':
     unittest.main()

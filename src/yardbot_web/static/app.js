@@ -551,16 +551,19 @@ async function sniffHardware() {
 
   // Render sniffed lists
   document.getElementById('hw-list-cameras').innerHTML = cams.length
-    ? cams.map(c => `<div class="hw-item ${c.readable ? '' : 'warn'}"><b>${c.device}</b> — ${c.name}<br/><span class="mono">${c.status}</span></div>`).join('')
+    ? cams.map(c => `<div class="hw-item ${c.readable ? '' : 'warn'}"><b>${c.device}</b> — ${c.name}<br/><span class="mono">${c.role_guess ? c.role_guess + ' · ' : ''}${c.status}</span></div>`).join('')
     : '<div class="mono">未嗅探到 /dev/video* 物理摄像头（插入 USB 摄像头后重新嗅探）</div>';
 
   document.getElementById('hw-list-lidars').innerHTML = lidars.length
-    ? lidars.map(l => `<div class="hw-item ${l.readable ? '' : 'warn'}"><b>${l.device}</b> — ${l.info}<br/><span class="mono">${l.status}</span></div>`).join('')
+    ? lidars.map(l => `<div class="hw-item ${l.readable ? '' : 'warn'}"><b>${l.device}</b> — ${l.info}<br/><span class="mono">${l.role_guess ? l.role_guess + ' · ' : ''}${l.status}</span></div>`).join('')
     : '<div class="mono">未嗅探到 /dev/ttyUSB* 或 /dev/rplidar* 雷达串口</div>';
 
   document.getElementById('hw-list-chassis').innerHTML = chassis.length
-    ? chassis.map(c => `<div class="hw-item ${c.readable ? '' : 'warn'}"><b>${c.device}</b> [${c.type}] — ${c.info}<br/><span class="mono">${c.status}</span></div>`).join('')
+    ? chassis.map(c => `<div class="hw-item ${c.readable ? '' : 'warn'}"><b>${c.device}</b> [${c.type}] — ${c.info}<br/><span class="mono">${c.role_guess ? c.role_guess + ' · ' : ''}${c.status}</span></div>`).join('')
     : '<div class="mono">未嗅探到 CAN / UART 底盘接口</div>';
+
+  // Render universal bus lists (USB fingerprints, Audio/Network, I2C/GPIO)
+  renderUniversalSensors(d);
 
   // Show/hide permission fix banner when any device has readable === false
   updatePermBanner(cams, lidars, chassis);
@@ -594,6 +597,122 @@ async function bringupAllHw() {
   const res = await api('/api/hardware/bringup_all', 'POST', payload);
   showToast(res.message || (res.ok ? '已一键启动全部真机驱动' : '一键启动真机驱动失败'));
   sniffHardware();
+}
+
+function renderUniversalSensors(d) {
+  const usb = d.usb_devices || [];
+  const extra = d.extra_sensors || {};
+  const audio = extra.audio || [];
+  const net = extra.network || [];
+  const i2c = extra.i2c || [];
+  const gpio = extra.gpio_spi || [];
+  const sumEl = document.getElementById('hw-universal-summary');
+  if (sumEl) {
+    sumEl.textContent = `USB 外设 ${usb.length} · 音频 ${audio.length} · 网口 ${net.length} · I2C ${i2c.length} · GPIO/SPI ${gpio.length}`;
+  }
+  const usbEl = document.getElementById('hw-list-usb');
+  if (usbEl) {
+    usbEl.innerHTML = usb.length
+      ? usb.map(u => `<div class="hw-item"><b>${u.vid_pid}</b> — ${u.product}<br/><span class="mono">${u.role_guess}</span></div>`).join('')
+      : '<div class="mono">暂未检测到外部 USB 传感器</div>';
+  }
+  const naEl = document.getElementById('hw-list-net-audio');
+  if (naEl) {
+    const items = [
+      ...audio.map(a => `<div class="hw-item"><b>🔊 ${a.device}</b> — ${a.info}<br/><span class="mono">${a.role_guess}</span></div>`),
+      ...net.map(n => `<div class="hw-item"><b>🌐 ${n.device}</b> (${n.ip})<br/><span class="mono">${n.role_guess}</span></div>`),
+    ];
+    naEl.innerHTML = items.length ? items.join('') : '<div class="mono">未检测到音频或活动网口</div>';
+  }
+  const i2cEl = document.getElementById('hw-list-i2c');
+  if (i2cEl) {
+    const items = [
+      ...i2c.slice(0, 8).map(i => `<div class="hw-item"><b>${i.device}</b> [${i.type}]<br/><span class="mono">${i.info}</span></div>`),
+      ...gpio.slice(0, 4).map(g => `<div class="hw-item"><b>${g.device}</b> [${g.type}]<br/><span class="mono">${g.info}</span></div>`),
+    ];
+    i2cEl.innerHTML = items.length ? items.join('') : '<div class="mono">未检测到 I2C / GPIO 设备</div>';
+  }
+}
+
+async function autoApplyHwConfig() {
+  const res = await api('/api/hardware/auto_apply', 'POST', {});
+  if (res.config) {
+    savedHwConfig = res.config;
+    applyHwConfig(res.config);
+  }
+  showToast(res.message || '已尝试自动填入推荐配置');
+}
+
+async function captureDiffBaseline() {
+  const res = await api('/api/hardware/diff/baseline', 'POST', {});
+  const st = document.getElementById('hw-diff-status');
+  if (st) st.textContent = `已记录插线前快照 (${res.timestamp || '刚刚'}) — 现在请插上你的传感器，然后点「② 插线后找新设备」`;
+  const box = document.getElementById('hw-diff-result');
+  if (box) box.classList.add('hidden');
+  showToast('已记录插线前设备快照，现在请插入传感器');
+}
+
+function bindDiscoveredDevice(role, dev) {
+  if (role === 'camera') {
+    ensureSelectOption(document.getElementById('hw-cam-dev'), dev);
+    showToast(`已将 ${dev} 填入摄像头端口，点击「启动摄像头驱动」即可验证`);
+  } else if (role === 'lidar') {
+    ensureSelectOption(document.getElementById('hw-lidar-port'), dev);
+    showToast(`已将 ${dev} 填入激光雷达端口，点击「启动雷达驱动」即可验证`);
+  } else if (role === 'chassis') {
+    ensureSelectOption(document.getElementById('hw-chassis-port'), dev);
+    if (String(dev).startsWith('can')) {
+      document.getElementById('hw-chassis-proto').value = 'can';
+    }
+    showToast(`已将 ${dev} 填入底盘控制端口，点击「启动底盘驱动」即可验证`);
+  }
+}
+
+async function compareDiffSnapshot() {
+  const res = await api('/api/hardware/diff/compare', 'POST', {});
+  const box = document.getElementById('hw-diff-result');
+  const st = document.getElementById('hw-diff-status');
+  if (!res.ok) {
+    showToast(res.error || '请先点击「① 插线前拍快照」');
+    return;
+  }
+  const diff = res.diff || { added: [], removed: [], summary: '' };
+  if (st) st.textContent = diff.summary || '对比完成';
+  if (box) {
+    if (diff.added && diff.added.length) {
+      box.innerHTML = `<div><b>✅ ${diff.summary}</b></div>` + diff.added.map(item => {
+        const safeDev = String(item.device || '').replace(/'/g, '');
+        const bindBtns = item.kind === 'usb' ? '' : `
+          <div class="btn-row" style="margin:0;">
+            <button class="btn btn-outline btn-sm" onclick="bindDiscoveredDevice('camera','${safeDev}')">设为摄像头</button>
+            <button class="btn btn-outline btn-sm" onclick="bindDiscoveredDevice('lidar','${safeDev}')">设为雷达</button>
+            <button class="btn btn-outline btn-sm" onclick="bindDiscoveredDevice('chassis','${safeDev}')">设为底盘</button>
+          </div>`;
+        return `<div class="hw-diff-item"><div><b>${item.device}</b> — ${item.role_guess} <span class="mono">(${item.label})</span></div>${bindBtns}</div>`;
+      }).join('');
+    } else {
+      box.innerHTML = `<div>${diff.summary || '未发现新插入的设备'}</div>`;
+    }
+    box.classList.remove('hidden');
+  }
+  if (res.after) renderUniversalSensors(res.after);
+  showToast(diff.summary || '插拔对比完成');
+}
+
+async function copyAiHardwarePrompt() {
+  const res = await api('/api/hardware/ai_prompt');
+  if (!res || !res.prompt) {
+    showToast('生成 AI 诊断包失败');
+    return;
+  }
+  const text = res.prompt;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => showToast('已复制 AI 硬件诊断包！直接粘贴给 Cursor / ChatGPT 即可帮你对接'))
+      .catch(() => fallbackCopyText(text));
+  } else {
+    fallbackCopyText(text);
+  }
 }
 
 async function stopAllHw() {

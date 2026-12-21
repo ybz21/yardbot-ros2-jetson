@@ -20,7 +20,7 @@
 3. **室内四房间 SLAM 仿真与工具（`src/lidar_slam_sim` & `src/tools`）**
    - `src/lidar_slam_sim`：12m×10m 室内四房间闭环 SLAM 仿真功能包。
    - `src/tools/jetson_monitor_hud.py`：基于 `tegrastats` + `ps` 的轻量级 Tkinter 实时监控面板（6 核 CPU 频率/占比、RAM/Swap、GPU/EMC、温度、整板功耗、60s 趋势曲线与 ROS 2 进程明细）。
-   - `docs/nav_avoidance_roadmap.png`：ROS 2 机器人自主导航与避障全景技术栈与学习路线图。
+   - `docs/design/nav_avoidance_roadmap.png`：ROS 2 机器人自主导航与避障全景技术栈与学习路线图。
 
 ---
 
@@ -34,7 +34,7 @@
 
 ### 3. 高清带标尺 SLAM 建图特写 & 导航避障学习全景图
 ![SLAM 建图特写](docs/images/slam_map_closeup.png)
-![ROS 2 导航与避障全景图](docs/nav_avoidance_roadmap.png)
+![ROS 2 导航与避障全景图](docs/design/nav_avoidance_roadmap.png)
 
 ---
 
@@ -69,15 +69,19 @@ yardbot-ros2-jetson/
 ├── maps/                              # 已建好的标准先验地图 (.pgm / .yaml / .png)
 │   ├── courtyard_map.pgm / .yaml / .png
 │   └── slam_map.pgm / .yaml / .png
-├── docs/                              # 文档、技术路线图、性能数据与效果截图
-│   ├── DEVELOPMENT_GUIDE.md           # 二次开发指南（架构、ROS 2/HTTP 契约、5 大扩展实战与测试规范）
-│   ├── INTEGRATION_GUIDE.md           # 系统集成文档（真机摄像头/雷达/底盘对接与联调验收）
-│   ├── REAL_HARDWARE_GUIDE.md         # Sim-to-Real 硬件选型 BOM 与动态避障指南
-│   ├── prototype.html                 # 单文件可交互 4 标签页 Web UI 产品原型
-│   ├── nav_avoidance_roadmap.html     # 导航避障全景图源码
-│   ├── nav_avoidance_roadmap.png      # 导航避障全景图高清渲染图
-│   ├── benchmarks/                    # Jetson 实测资源消耗汇总 JSON
-│   └── images/                        # 运行截图与建图特写
+├── docs/                              # 文档中心（按小白/接线/二次开发清晰归类，详见 docs/README.md）
+│   ├── README.md                      # 📚 文档总导航（按角色分流）
+│   ├── guides/                        # 📖 核心指南（01~04 按顺序阅读）
+│   │   ├── 01-QUICKSTART-VIBE-CODER.md # 零基础 & Vibe Coder 极速上手 + AI 提示词模板
+│   │   ├── 02-HARDWARE-INTEGRATION.md # 万能传感器探测与真机驱动集成指南
+│   │   ├── 03-SIM-TO-REAL-BOM.md      # Sim-to-Real 硬件选型 BOM 与室外动态避障调参
+│   │   └── 04-DEVELOPMENT-GUIDE.md    # 完整二次开发手册（架构、ROS 2/HTTP 契约、5 大扩展实战）
+│   ├── design/                        # 🎨 原型与技术全景图
+│   │   ├── prototype.html             # 单文件可交互 4 标签页 Web UI 产品原型
+│   │   ├── nav_avoidance_roadmap.html # 导航避障全景图源码
+│   │   └── nav_avoidance_roadmap.png  # 导航避障全景图高清渲染图
+│   ├── benchmarks/                    # 📊 Jetson 实测资源消耗汇总 JSON
+│   └── images/                        # 🖼️ 运行截图与建图特写
 └── assets/                            # 测试人像素材
     └── faces/
 ```

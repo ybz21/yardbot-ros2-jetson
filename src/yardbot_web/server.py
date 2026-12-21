@@ -65,6 +65,8 @@ DEFAULT_HW_CONFIG = {
     'chassis': {'enabled': True, 'protocol': 'uart', 'port': '/dev/ttyTHS0', 'baudrate': 115200},
 }
 _HW_CONFIG_LOCK = threading.Lock()
+_SNIFF_BASELINE_LOCK = threading.Lock()
+_SNIFF_BASELINE = None
 
 
 def _default_hw_config_copy() -> dict:
@@ -1293,6 +1295,16 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
             data['running'] = PROC_CTRL.hw_status()
             return self._send_json(data)
 
+        if path == '/api/hardware/ai_prompt':
+            qs = urllib.parse.parse_qs(parsed.query)
+            goal = qs.get('goal', [''])[0]
+            report = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
+            if hardware_sniffer and hasattr(hardware_sniffer, 'generate_ai_prompt'):
+                prompt = hardware_sniffer.generate_ai_prompt(report, load_hw_config(), user_goal=goal)
+            else:
+                prompt = json.dumps(report, ensure_ascii=False, indent=2)
+            return self._send_json({'ok': True, 'prompt': prompt, 'summary': report.get('summary', {})})
+
         if path == '/api/hardware/config':
             return self._send_json({'ok': True, 'config': load_hw_config()})
 
@@ -1430,6 +1442,34 @@ class YardBotHTTPHandler(BaseHTTPRequestHandler):
         if path == '/api/hardware/stop_all':
             ok, msg = PROC_CTRL.stop_all_hw()
             return self._send_json({'ok': ok, 'message': msg, 'running': PROC_CTRL.hw_status()})
+
+        if path == '/api/hardware/diff/baseline':
+            global _SNIFF_BASELINE
+            snap = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
+            with _SNIFF_BASELINE_LOCK:
+                _SNIFF_BASELINE = snap
+            return self._send_json({'ok': True, 'timestamp': snap.get('timestamp', ''), 'summary': snap.get('summary', {})})
+
+        if path == '/api/hardware/diff/compare':
+            with _SNIFF_BASELINE_LOCK:
+                base = _SNIFF_BASELINE
+            if base is None:
+                return self._send_json({'ok': False, 'error': '请先点击「① 插线前拍快照」再插入传感器对比'}, 400)
+            after = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
+            diff = hardware_sniffer.diff_snapshots(base, after) if (hardware_sniffer and hasattr(hardware_sniffer, 'diff_snapshots')) else {'added': [], 'removed': [], 'summary': ''}
+            return self._send_json({'ok': True, 'diff': diff, 'after': after})
+
+        if path == '/api/hardware/auto_apply':
+            snap = hardware_sniffer.sniff_all() if hardware_sniffer else {'cameras': [], 'lidars': [], 'chassis': []}
+            rec = snap.get('recommended_config') or {}
+            to_save = {}
+            for k in HW_TARGETS:
+                if isinstance(rec.get(k), dict):
+                    to_save[k] = rec[k]
+            saved = save_hw_config(to_save) if to_save else load_hw_config()
+            reasons = rec.get('reasons') or []
+            msg = '已自动填入推荐配置：' + '；'.join(reasons) if reasons else '未检测到可自动填入的物理设备，请先插入传感器后重试'
+            return self._send_json({'ok': bool(to_save), 'config': saved, 'recommended': rec, 'message': msg})
 
         if path == '/api/mapping/start':
             ok, msg = PROC_CTRL.start_mapping(auto_drive=bool(body.get('auto_drive', True)))
