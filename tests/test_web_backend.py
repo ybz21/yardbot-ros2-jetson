@@ -122,9 +122,17 @@ class _DummyBridge:
         self.live_map_meta = None
         self.map_stats = {}
         self.latest_ann_jpg = None
+        self.started_patrols = []
 
     def add_event(self, evt):
         self.events.append(evt)
+
+    def start_patrol_thread(self, waypoints, loop_patrol=False):
+        if self.patrol_running or not waypoints:
+            return False, 'cannot start'
+        self.patrol_running = True
+        self.started_patrols.append((list(waypoints), bool(loop_patrol)))
+        return True, 'started'
 
     def stop_patrol(self):
         self.patrol_running = False
@@ -216,6 +224,7 @@ class TestFastAPIEndpointsAndLifecycle(unittest.TestCase):
         self.srv.ROS_BRIDGE = self.bridge
         self.srv.FACE_ENGINE = mock.MagicMock()
         self.srv.FACE_ENGINE.greet_enabled = True
+        self.srv.FACE_ENGINE.tts_enabled = True
         self.srv.FACE_ENGINE.threshold = 0.70
         self.srv.FACE_ENGINE.list_faces.return_value = []
         self.srv.PROC_CTRL = self.srv.ProcessController(self.bridge)
@@ -323,6 +332,139 @@ class TestFastAPIEndpointsAndLifecycle(unittest.TestCase):
         events.clear()
         fe.process_frame(img_st, event_cb=events.append)
         self.assertTrue(any(e['type'] == 'stranger_detected' for e in events))
+
+    def test_system_checkup_endpoint(self):
+        fake_sniff = {
+            'summary': {'permission_issues': ['/dev/ttyUSB0']},
+            'cameras': [],
+            'lidars': [],
+            'chassis': [],
+        }
+        with mock.patch.object(self.srv.hardware_sniffer, 'sniff_all', return_value=fake_sniff):
+            r = self.client.get('/api/v1/system/checkup')
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertTrue(data['ok'])
+        self.assertIn(data['overall'], ('ok', 'warn', 'error'))
+        self.assertTrue(data['timestamp'])
+        checks = data['checks']
+        self.assertGreaterEqual(len(checks), 7)
+        ids = {c['id'] for c in checks}
+        for expected_id in ('ros2_foxy', 'rmw_cyclonedds', 'face_models', 'hardware_permissions', 'memory', 'disk', 'cpu_thermal'):
+            self.assertIn(expected_id, ids)
+        for c in checks:
+            for key in ('id', 'name', 'status', 'detail', 'fix_hint'):
+                self.assertIn(key, c)
+            self.assertIn(c['status'], ('ok', 'warn', 'error'))
+        perm_check = next(c for c in checks if c['id'] == 'hardware_permissions')
+        self.assertEqual(perm_check['status'], 'warn')
+        self.assertIn('/dev/ttyUSB0', perm_check['detail'])
+
+    def test_tts_test_and_faces_tts_config(self):
+        # Case 1: espeak-ng available
+        dummy_proc = _DummyProc(pid=60001)
+        with mock.patch.object(self.srv.shutil, 'which', side_effect=lambda c: '/usr/bin/espeak-ng' if c == 'espeak-ng' else None), \
+             mock.patch.object(self.srv.subprocess, 'Popen', return_value=dummy_proc) as mock_popen:
+            r = self.client.post('/api/v1/tts/test', json={'text': '你好，欢迎回家'})
+            self.assertEqual(r.status_code, 200)
+            self.assertTrue(r.json()['ok'])
+            self.assertEqual(r.json()['engine'], 'espeak-ng')
+            mock_popen.assert_called_once()
+
+        # Case 2: no TTS binary installed -> silently skips without error
+        with mock.patch.object(self.srv.shutil, 'which', return_value=None):
+            r = self.client.post('/api/v1/tts/test', json={'text': '测试静默跳过'})
+            self.assertEqual(r.status_code, 200)
+            self.assertTrue(r.json()['ok'])
+            self.assertIsNone(r.json()['engine'])
+
+        # Case 3: faces/config, faces, and state reflect tts_enabled
+        r_cfg = self.client.post('/api/v1/faces/config', json={'tts_enabled': False, 'greet_enabled': True})
+        self.assertEqual(r_cfg.status_code, 200)
+        self.assertFalse(r_cfg.json()['tts_enabled'])
+        self.assertFalse(self.client.get('/api/v1/faces').json()['tts_enabled'])
+        self.assertFalse(self.client.get('/api/v1/state').json()['tts_enabled'])
+
+    def test_alerts_config_webhook_and_scheduler(self):
+        r = self.client.get('/api/v1/alerts/config')
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.json()['config']['webhook_enabled'])
+        self.assertEqual(r.json()['config']['schedule_interval_min'], 30)
+
+        wps = [{'x': 1.0, 'y': 2.0, 'yaw': 0.0, 'name': '门口'}]
+        r = self.client.post('/api/v1/alerts/config', json={
+            'webhook_enabled': True,
+            'webhook_url': 'http://127.0.0.1:9999/webhook',
+            'schedule_enabled': True,
+            'schedule_interval_min': 15,
+            'schedule_waypoints': wps,
+        })
+        self.assertEqual(r.status_code, 200)
+        saved = r.json()['config']
+        self.assertTrue(saved['webhook_enabled'])
+        self.assertEqual(saved['webhook_url'], 'http://127.0.0.1:9999/webhook')
+        self.assertTrue(saved['schedule_enabled'])
+        self.assertEqual(saved['schedule_interval_min'], 15)
+        self.assertEqual(saved['schedule_waypoints'], wps)
+        self.assertTrue(os.path.exists(self.srv.ALERTS_CONFIG_FILE))
+
+        # Stranger webhook async POST (mocked urlopen so no network call occurs)
+        posted = []
+        done_evt = threading.Event()
+
+        def fake_urlopen(req, timeout=3):
+            posted.append((req.full_url, json.loads(req.data.decode('utf-8')), timeout))
+            done_evt.set()
+            cm = mock.MagicMock()
+            cm.__enter__.return_value = cm
+            cm.__exit__.return_value = False
+            return cm
+
+        with mock.patch.object(self.srv.urllib.request, 'urlopen', side_effect=fake_urlopen):
+            dispatched = self.srv.send_stranger_webhook_async({'type': 'stranger_detected', 'message': '陌生人靠近', 'time': '12:00:00'})
+            self.assertTrue(dispatched)
+            self.assertTrue(done_evt.wait(timeout=2.0))
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(posted[0][0], 'http://127.0.0.1:9999/webhook')
+        self.assertEqual(posted[0][1]['msgtype'], 'text')
+        self.assertIn('陌生人靠近', posted[0][1]['text']['content'])
+        self.assertEqual(posted[0][2], 3)
+
+        # Scheduled patrol tick triggers patrol when enabled & idle, and skips while running
+        self.srv._LAST_SCHEDULED_PATROL_TS = 0.0
+        self.assertTrue(self.srv._run_scheduled_patrol_tick(now=1000.0))
+        self.assertEqual(len(self.bridge.started_patrols), 1)
+        self.assertFalse(self.srv._run_scheduled_patrol_tick(now=1010.0))
+        self.bridge.patrol_running = False
+        self.assertFalse(self.srv._run_scheduled_patrol_tick(now=1100.0))  # < 15 min interval
+        self.assertTrue(self.srv._run_scheduled_patrol_tick(now=1000.0 + 15 * 60 + 1))
+        self.assertEqual(len(self.bridge.started_patrols), 2)
+
+    def test_stream_gazebo_mjpeg(self):
+        # Sim mode without /tmp/yardbot_gazebo.jpg -> returns placeholder MJPEG frame
+        r = self.client.get('/api/v1/stream/gazebo?max_frames=1')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('multipart/x-mixed-replace', r.headers.get('content-type', ''))
+        self.assertIn('boundary=frame', r.headers.get('content-type', ''))
+        self.assertIn(b'--frame\r\n', r.content)
+        self.assertIn(b'Content-Type: image/jpeg', r.content)
+
+        # Physical mode -> also returns placeholder MJPEG frame cleanly
+        self.srv.PROC_CTRL.mode = 'real'
+        r2 = self.client.get('/api/v1/stream/gazebo?max_frames=1')
+        self.assertEqual(r2.status_code, 200)
+        self.assertIn(b'--frame\r\n', r2.content)
+        self.srv.PROC_CTRL.mode = 'sim'
+
+    def test_ws_state_pushes_identical_payload(self):
+        http_state = self.client.get('/api/v1/state').json()
+        with self.client.websocket_connect('/api/v1/ws/state') as ws:
+            ws_state = ws.receive_json()
+        self.assertEqual(set(ws_state.keys()), set(http_state.keys()))
+        self.assertEqual(ws_state['mode'], http_state['mode'])
+        self.assertEqual(ws_state['active_stack'], http_state['active_stack'])
+        self.assertEqual(ws_state['tts_enabled'], http_state['tts_enabled'])
+        self.assertEqual(ws_state['robot_pose'], http_state['robot_pose'])
 
 
 if __name__ == '__main__':

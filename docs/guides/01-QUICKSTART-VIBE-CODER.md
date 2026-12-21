@@ -75,3 +75,40 @@
 | 浏览器打不开 `:8080` | 在 Jetson 终端运行 `sudo systemctl restart yardbot-web` 或进项目目录运行 `./start.sh`。 |
 | 改完代码不确定有没有改坏 | 在项目根目录运行 `python3 -m unittest discover -s tests -v`，看到全部 `OK` 就说明核心功能完好。 |
 | 想看某个驱动为什么没启动 | 在「4. 真机接入」页面点对应卡片的 **「查看日志」**，把报错截图或文字直接贴给 AI 助手。 |
+
+---
+
+## 五、真机运维与实用新功能速览
+
+### 1. 一键修复硬件权限 & 固定串口别名
+首次接上真实激光雷达、底盘或板载串口时，如果遇到 `Permission denied` 或重启后 `/dev/ttyUSB0` 与 `/dev/ttyUSB1` 编号互换，直接在 Jetson 终端运行：
+```bash
+sudo ./scripts/setup_hardware_permissions.sh
+```
+脚本会自动完成：
+- 将当前用户（及 `jetson`）加入 `dialout`、`video`、`i2c`、`gpio` 硬件用户组（自动跳过不存在的组）；
+- 写入 `/etc/udev/rules.d/99-yardbot-sensors.rules`，放开常见 USB 转串口（CP2102 / CH340 / CH9102 / STM32 / Arduino）及板载 `ttyTHS*` 权限；
+- 自动生成固定设备别名：思岚/YDLIDAR (`10c4:ea60`) → `/dev/rplidar`，STM32/Arduino 底盘 → `/dev/yardbot_chassis`，并重载 udev 规则（重新插拔 USB 或重启后生效）。
+
+### 2. 顶部「🩺 一键系统体检」
+在 Web 控制台顶部导航栏点击 **「🩺 一键系统体检」**，系统会立刻对当前 Jetson 进行全面自检，包括：
+- 串口/摄像头/总线硬件读写权限与设备在线状态；
+- ROS 2 节点、驱动进程、Nav2/SLAM 运行状态；
+- 内存、磁盘空间、CPU/散热等系统健康指标，并给出可直接执行的修复建议。
+
+### 3. 语音打招呼 & 陌生人 Webhook 推送
+- **熟人语音打招呼**：在「3. 录入人脸」中为家人或朋友录入照片和自定义问候语后，机器人巡逻识别到熟人时，不仅会在网页弹出问候事件，还可联动 Jetson 音频输出自动语音播报问候语。
+- **陌生人 Webhook 告警推送**：在告警配置中填入钉钉群、企业微信、飞书或自定义 Webhook 地址后，巡逻过程中发现未录入的陌生人时，系统会自动触发告警并将陌生人信息/抓拍事件推送到你的手机群聊，方便远程安防值守。
+
+### 4. 出货前一键重置与隐私清理
+测试完毕准备交付或出货前，运行出货重置脚本即可一键清理个人测试数据：
+```bash
+# 默认模式：清理运行日志、巡逻路线、告警与硬件配置，恢复默认熟人库（仅保留老王）
+# 默认保留 Wi-Fi 配置，防止在远程操作时误断当前 SSH
+./scripts/factory_reset.sh
+
+# 最终装箱出货前，如需一并抹除 NetworkManager 保存的 Wi-Fi 密码，请显式加上 --wipe-wifi：
+sudo ./scripts/factory_reset.sh --wipe-wifi
+```
+执行完成后，如果系统已安装 `yardbot-web.service`，脚本会自动尝试重启 Web 服务使配置立即回到出厂状态。
+
