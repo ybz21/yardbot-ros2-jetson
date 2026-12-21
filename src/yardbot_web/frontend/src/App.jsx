@@ -162,7 +162,7 @@ export default function App() {
   const mode = appState?.mode || 'sim';
 
   return (
-    <div>
+    <div className="app-shell">
       {disconnected && (
         <div className="disconnect-banner">
           <span className="disconnect-dot" />
