@@ -3,6 +3,7 @@
 YardBot Console — Unified HTTP Web Server + ROS 2 Bridge + Sensor Prober + Nav2 Patrol + Face Enrollment/Greeting.
 Runs on Jetson (default 0.0.0.0:8080). Supports both Simulation (Gazebo) and Physical World (Real Sensors).
 """
+import asyncio
 import base64
 import glob
 import io
@@ -10,6 +11,7 @@ import json
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -25,7 +27,7 @@ import cv2
 import numpy as np
 import yaml
 from PIL import Image as PILImage
-from fastapi import APIRouter, FastAPI, Query, Request
+from fastapi import APIRouter, FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 import uvicorn
 
@@ -60,6 +62,7 @@ FACES_DIR = os.path.join(WS_DIR, 'known_faces')
 ROUTES_FILE = os.path.join(WS_DIR, 'saved_routes.json')
 FACES_META_FILE = os.path.join(FACES_DIR, 'faces_meta.json')
 HW_CONFIG_FILE = os.path.join(WS_DIR, 'hardware_config.json')
+ALERTS_CONFIG_FILE = os.path.join(WS_DIR, 'alerts_config.json')
 
 os.makedirs(MAPS_DIR, exist_ok=True)
 os.makedirs(FACES_DIR, exist_ok=True)
@@ -71,9 +74,18 @@ DEFAULT_HW_CONFIG = {
     'lidar': {'enabled': True, 'brand': 'rplidar', 'port': '/dev/ttyUSB0', 'baudrate': 115200},
     'chassis': {'enabled': True, 'protocol': 'uart', 'port': '/dev/ttyTHS0', 'baudrate': 115200},
 }
+DEFAULT_ALERTS_CONFIG = {
+    'webhook_enabled': False,
+    'webhook_url': '',
+    'schedule_enabled': False,
+    'schedule_interval_min': 30,
+    'schedule_waypoints': [],
+}
 _HW_CONFIG_LOCK = threading.Lock()
+_ALERTS_CONFIG_LOCK = threading.Lock()
 _SNIFF_BASELINE_LOCK = threading.Lock()
 _SNIFF_BASELINE = None
+_LAST_SCHEDULED_PATROL_TS = 0.0
 
 
 def _default_hw_config_copy() -> dict:
@@ -134,6 +146,150 @@ def update_hw_target_config(target: str, target_cfg: dict, config_file: str = No
         return load_hw_config(config_file)
     cleaned = {k: v for k, v in (target_cfg or {}).items() if k != 'target'}
     return save_hw_config({target: cleaned}, config_file=config_file)
+
+
+def _default_alerts_config_copy() -> Dict[str, Any]:
+    return {
+        'webhook_enabled': False,
+        'webhook_url': '',
+        'schedule_enabled': False,
+        'schedule_interval_min': 30,
+        'schedule_waypoints': [],
+    }
+
+
+def load_alerts_config(config_file: str = None) -> Dict[str, Any]:
+    """Thread-safe load of persisted alerts & scheduled patrol configuration."""
+    path = config_file or ALERTS_CONFIG_FILE
+    cfg = _default_alerts_config_copy()
+    with _ALERTS_CONFIG_LOCK:
+        if os.path.exists(path):
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    if 'webhook_enabled' in raw:
+                        cfg['webhook_enabled'] = bool(raw['webhook_enabled'])
+                    if 'webhook_url' in raw:
+                        cfg['webhook_url'] = str(raw['webhook_url'] or '').strip()
+                    if 'schedule_enabled' in raw:
+                        cfg['schedule_enabled'] = bool(raw['schedule_enabled'])
+                    if 'schedule_interval_min' in raw:
+                        try:
+                            cfg['schedule_interval_min'] = max(1, int(raw['schedule_interval_min']))
+                        except (TypeError, ValueError):
+                            pass
+                    if isinstance(raw.get('schedule_waypoints'), list):
+                        cfg['schedule_waypoints'] = list(raw['schedule_waypoints'])
+            except Exception:
+                pass
+    return cfg
+
+
+def save_alerts_config(new_cfg: Dict[str, Any], config_file: str = None) -> Dict[str, Any]:
+    """Thread-safe merge & persist of alerts & scheduled patrol configuration."""
+    path = config_file or ALERTS_CONFIG_FILE
+    cfg = load_alerts_config(path)
+    if isinstance(new_cfg, dict):
+        src = new_cfg.get('config') if isinstance(new_cfg.get('config'), dict) else new_cfg
+        if 'webhook_enabled' in src:
+            cfg['webhook_enabled'] = bool(src['webhook_enabled'])
+        if 'webhook_url' in src:
+            cfg['webhook_url'] = str(src['webhook_url'] or '').strip()
+        if 'schedule_enabled' in src:
+            cfg['schedule_enabled'] = bool(src['schedule_enabled'])
+        if 'schedule_interval_min' in src:
+            try:
+                cfg['schedule_interval_min'] = max(1, int(src['schedule_interval_min']))
+            except (TypeError, ValueError):
+                pass
+        if 'schedule_waypoints' in src and isinstance(src['schedule_waypoints'], list):
+            cfg['schedule_waypoints'] = list(src['schedule_waypoints'])
+    with _ALERTS_CONFIG_LOCK:
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp_path = f'{path}.tmp.{os.getpid()}.{threading.get_ident()}'
+        try:
+            with open(tmp_path, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, path)
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return cfg
+
+
+def detect_tts_engine() -> Optional[str]:
+    """Detect available offline TTS command in priority order."""
+    for cmd in ('espeak-ng', 'espeak', 'spd-say'):
+        if shutil.which(cmd):
+            return cmd
+    return None
+
+
+def speak_text_async(text: str) -> Optional[str]:
+    """Non-blocking offline TTS playback; silently skips if no engine is installed."""
+    engine = detect_tts_engine()
+    if not engine:
+        return None
+    clean_text = str(text or '').strip()
+    if not clean_text:
+        return engine
+    if engine in ('espeak-ng', 'espeak'):
+        cmd = [engine, '-v', 'zh', clean_text]
+    else:
+        cmd = [engine, '-l', 'zh', clean_text]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def _reap(p):
+            try:
+                p.wait(timeout=15)
+            except Exception:
+                pass
+
+        threading.Thread(target=_reap, args=(proc,), daemon=True).start()
+    except Exception:
+        return None
+    return engine
+
+
+def send_stranger_webhook_async(evt: Dict[str, Any], config_file: str = None) -> bool:
+    """Fire-and-forget JSON webhook POST for stranger detection (DingTalk/WeCom/generic compatible)."""
+    cfg = load_alerts_config(config_file)
+    url = (cfg.get('webhook_url') or '').strip()
+    if not cfg.get('webhook_enabled') or not url:
+        return False
+
+    content = f"[YardBot 陌生人告警] {evt.get('message', '检测到陌生访客')} ({evt.get('time', time.strftime('%H:%M:%S'))})"
+    payload = {
+        'msgtype': 'text',
+        'text': {'content': content},
+        'event': evt,
+    }
+    raw_body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+
+    def _post():
+        try:
+            req = urllib.request.Request(
+                url,
+                data=raw_body,
+                headers={'Content-Type': 'application/json; charset=utf-8'},
+                method='POST',
+            )
+            with urllib.request.urlopen(req, timeout=3):
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_post, daemon=True).start()
+    return True
 
 
 def get_log_path(target: str):
@@ -229,6 +385,7 @@ class FaceEngine:
         self.lock = threading.Lock()
         self.gallery = []
         self.greet_enabled = True
+        self.tts_enabled = True
         self.last_greet_ts = {}
         self.active_banner = ''
         self.banner_until = 0.0
@@ -459,6 +616,7 @@ class FaceEngine:
             gallery = list(self.gallery)
             thresh = self.threshold
             greet_on = self.greet_enabled
+            tts_on = self.tts_enabled
 
         cv2.rectangle(ann, (0, 0), (ann.shape[1], 30), (16, 22, 32), -1)
         eng_tag = 'YuNet+SFace' if self.backend == 'yunet_sface' else 'Haar+HOG'
@@ -503,6 +661,8 @@ class FaceEngine:
                     last_t = self.last_greet_ts.get(best_person['key'], 0.0)
                     if now - last_t > 10.0:
                         self.last_greet_ts[best_person['key']] = now
+                        if tts_on:
+                            speak_text_async(best_person.get('greeting') or f"你好，{best_person['name']}！欢迎回家！")
                         if event_cb:
                             event_cb({
                                 'type': 'familiar_greeting',
@@ -521,14 +681,16 @@ class FaceEngine:
                 last_t = self.last_greet_ts.get('_stranger', 0.0)
                 if now - last_t > 10.0:
                     self.last_greet_ts['_stranger'] = now
+                    stranger_evt = {
+                        'type': 'stranger_detected',
+                        'level': 'warn',
+                        'similarity': round(max(0.0, best_score), 3),
+                        'message': f"检测到陌生访客 (最高相似度 {max(0.0, best_score)*100:.1f}% < {thresh*100:.0f}%) -> 保持警戒，不触发熟人问候",
+                        'time': time.strftime('%H:%M:%S'),
+                    }
+                    send_stranger_webhook_async(stranger_evt)
                     if event_cb:
-                        event_cb({
-                            'type': 'stranger_detected',
-                            'level': 'warn',
-                            'similarity': round(max(0.0, best_score), 3),
-                            'message': f"检测到陌生访客 (最高相似度 {max(0.0, best_score)*100:.1f}% < {thresh*100:.0f}%) -> 保持警戒，不触发熟人问候",
-                            'time': time.strftime('%H:%M:%S'),
-                        })
+                        event_cb(stranger_evt)
 
         if now < self.banner_until and self.active_banner:
             cv2.rectangle(ann, (0, ann.shape[0] - 42), (ann.shape[1], ann.shape[0]), (25, 130, 55), -1)
@@ -1236,7 +1398,8 @@ def get_jetson_sysinfo():
         pass
     try:
         for z in glob.glob('/sys/devices/virtual/thermal/thermal_zone*/temp'):
-            t = int(open(z).read().strip()) / 1000.0
+            with open(z, 'r', encoding='utf-8') as f:
+                t = int(f.read().strip()) / 1000.0
             if 15.0 < t < 95.0:
                 info['cpu_temp_c'] = round(t, 1)
                 break
@@ -1376,8 +1539,7 @@ def api_health():
     return {'ok': True, 'service': 'yardbot-fastapi', 'api_version': 'v1'}
 
 
-@api_v1.get('/state')
-def api_state():
+def _build_state_payload() -> Dict[str, Any]:
     with ROS_BRIDGE.lock:
         pose = dict(ROS_BRIDGE.robot_pose)
         cats = list(ROS_BRIDGE.cats.values())
@@ -1406,9 +1568,10 @@ def api_state():
                 {'id': 'RPP', 'name': 'Regulated Pure Pursuit（纯追踪平滑巡逻/低算力）'},
             ],
         },
-        'greet_enabled': FACE_ENGINE.greet_enabled,
-        'match_threshold': FACE_ENGINE.threshold,
-        'face_backend': getattr(FACE_ENGINE, 'backend_label', 'YuNet + SFace ONNX'),
+        'greet_enabled': bool(getattr(FACE_ENGINE, 'greet_enabled', True)),
+        'tts_enabled': bool(getattr(FACE_ENGINE, 'tts_enabled', True)),
+        'match_threshold': float(getattr(FACE_ENGINE, 'threshold', 0.45)),
+        'face_backend': FACE_ENGINE.backend_label if isinstance(getattr(FACE_ENGINE, 'backend_label', None), str) else 'YuNet + SFace ONNX',
         'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode),
         'sys': get_jetson_sysinfo(),
         'robot_pose': pose,
@@ -1420,6 +1583,314 @@ def api_state():
         'map_stats': map_stats,
         'events': evts,
     }
+
+
+def _run_scheduled_patrol_tick(now: Optional[float] = None) -> bool:
+    """Evaluate scheduled patrol rules once; returns True if patrol was started."""
+    global _LAST_SCHEDULED_PATROL_TS
+    if ROS_BRIDGE is None or PROC_CTRL is None:
+        return False
+    cfg = load_alerts_config()
+    if not cfg.get('schedule_enabled'):
+        return False
+    if ROS_BRIDGE.patrol_running:
+        return False
+    waypoints = cfg.get('schedule_waypoints') or []
+    if not waypoints:
+        return False
+    interval_min = max(1, int(cfg.get('schedule_interval_min', 30)))
+    interval_sec = interval_min * 60.0
+    cur = time.time() if now is None else float(now)
+    if _LAST_SCHEDULED_PATROL_TS > 0.0 and (cur - _LAST_SCHEDULED_PATROL_TS) < interval_sec:
+        return False
+    _LAST_SCHEDULED_PATROL_TS = cur
+    ok, _msg = ROS_BRIDGE.start_patrol_thread(waypoints, loop_patrol=False)
+    if ok:
+        ROS_BRIDGE.add_event({
+            'type': 'patrol',
+            'level': 'info',
+            'message': f'定时巡逻已自动触发（间隔 {interval_min} 分钟，共 {len(waypoints)} 个航点）',
+            'time': time.strftime('%H:%M:%S'),
+        })
+    return bool(ok)
+
+
+def _patrol_scheduler_loop(stop_event: Optional[threading.Event] = None, poll_interval: float = 5.0):
+    """Background daemon loop that triggers scheduled patrols when enabled and idle."""
+    while stop_event is None or not stop_event.is_set():
+        try:
+            _run_scheduled_patrol_tick()
+        except Exception:
+            pass
+        if stop_event is not None:
+            stop_event.wait(poll_interval)
+        else:
+            time.sleep(poll_interval)
+
+
+def run_system_checkup() -> Dict[str, Any]:
+    """Perform one-click Jetson / ROS 2 / AI models / hardware permissions health checkup."""
+    checks: List[Dict[str, str]] = []
+
+    # 1. ROS 2 Foxy environment
+    ros_setup = '/opt/ros/foxy/setup.bash'
+    if os.path.isfile(ros_setup):
+        checks.append({
+            'id': 'ros2_foxy',
+            'name': 'ROS 2 Foxy 环境',
+            'status': 'ok',
+            'detail': f'已检测到 {ros_setup}',
+            'fix_hint': '',
+        })
+    else:
+        checks.append({
+            'id': 'ros2_foxy',
+            'name': 'ROS 2 Foxy 环境',
+            'status': 'error',
+            'detail': f'未找到 {ros_setup}',
+            'fix_hint': '请安装 ROS 2 Foxy (ros-foxy-desktop) 并确认 /opt/ros/foxy/setup.bash 存在',
+        })
+
+    # 2. RMW CycloneDDS
+    rmw_env = os.environ.get('RMW_IMPLEMENTATION', '')
+    cyclone_installed = (
+        os.path.isdir('/opt/ros/foxy/share/rmw_cyclonedds_cpp')
+        or os.path.isfile('/opt/ros/foxy/lib/librmw_cyclonedds_cpp.so')
+    )
+    if rmw_env == 'rmw_cyclonedds_cpp' or cyclone_installed:
+        detail = f'RMW_IMPLEMENTATION={rmw_env}' if rmw_env else '已检测到 rmw_cyclonedds_cpp 插件'
+        checks.append({
+            'id': 'rmw_cyclonedds',
+            'name': 'RMW CycloneDDS 通信中间件',
+            'status': 'ok',
+            'detail': detail,
+            'fix_hint': '',
+        })
+    else:
+        checks.append({
+            'id': 'rmw_cyclonedds',
+            'name': 'RMW CycloneDDS 通信中间件',
+            'status': 'warn',
+            'detail': f'当前 RMW_IMPLEMENTATION="{rmw_env or "未设置"}" 且未检测到 rmw_cyclonedds_cpp',
+            'fix_hint': '执行 sudo apt install ros-foxy-rmw-cyclonedds-cpp 并设置 export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp',
+        })
+
+    # 3. Deep learning face models (YuNet + SFace)
+    model_dirs = [
+        os.path.join(WS_DIR, 'models'),
+        os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), 'models'),
+        os.path.join(BASE_DIR, 'models'),
+    ]
+    found_dir = None
+    for mdir in model_dirs:
+        yn = os.path.join(mdir, 'face_detection_yunet_2023mar.onnx')
+        sf = os.path.join(mdir, 'face_recognition_sface_2021dec.onnx')
+        if os.path.isfile(yn) and os.path.isfile(sf):
+            found_dir = mdir
+            break
+    if found_dir:
+        checks.append({
+            'id': 'face_models',
+            'name': '深度学习人脸模型 (YuNet + SFace)',
+            'status': 'ok',
+            'detail': f'ONNX 模型就绪 ({found_dir})',
+            'fix_hint': '',
+        })
+    else:
+        checks.append({
+            'id': 'face_models',
+            'name': '深度学习人脸模型 (YuNet + SFace)',
+            'status': 'warn',
+            'detail': '未找到 face_detection_yunet_2023mar.onnx 或 face_recognition_sface_2021dec.onnx（已降级 Haar+HOG）',
+            'fix_hint': '将 face_detection_yunet_2023mar.onnx 与 face_recognition_sface_2021dec.onnx 放入 models/ 目录',
+        })
+
+    # 4. Hardware serial & camera permissions
+    perm_issues: List[str] = []
+    sniff_err = ''
+    if hardware_sniffer and hasattr(hardware_sniffer, 'sniff_all'):
+        try:
+            report = hardware_sniffer.sniff_all()
+            if isinstance(report, dict):
+                summary = report.get('summary') if isinstance(report.get('summary'), dict) else {}
+                raw_issues = summary.get('permission_issues')
+                if raw_issues is None:
+                    raw_issues = report.get('permission_issues')
+                if isinstance(raw_issues, list):
+                    perm_issues = [str(x) for x in raw_issues if x]
+        except Exception as exc:
+            sniff_err = str(exc)
+    if sniff_err:
+        checks.append({
+            'id': 'hardware_permissions',
+            'name': '硬件串口与摄像头权限',
+            'status': 'warn',
+            'detail': f'硬件探测异常: {sniff_err}',
+            'fix_hint': '检查 /dev/video* 与 /dev/ttyUSB* 设备权限',
+        })
+    elif perm_issues:
+        checks.append({
+            'id': 'hardware_permissions',
+            'name': '硬件串口与摄像头权限',
+            'status': 'warn',
+            'detail': f'以下设备无读写权限: {", ".join(perm_issues)}',
+            'fix_hint': '执行 sudo usermod -aG dialout,video $USER 后重新登录',
+        })
+    else:
+        checks.append({
+            'id': 'hardware_permissions',
+            'name': '硬件串口与摄像头权限',
+            'status': 'ok',
+            'detail': '串口与摄像头设备权限正常（无权限受限设备）',
+            'fix_hint': '',
+        })
+
+    # 5. Jetson memory usage (/proc/meminfo)
+    mem_status = 'ok'
+    mem_detail = '无法读取 /proc/meminfo'
+    mem_hint = ''
+    try:
+        mem = {}
+        with open('/proc/meminfo', 'r', encoding='utf-8') as f:
+            for line in f:
+                if ':' in line:
+                    k, v = line.split(':', 1)
+                    parts = v.strip().split()
+                    if parts:
+                        mem[k.strip()] = int(parts[0])
+        tot_mb = mem.get('MemTotal', 0) // 1024
+        avail_mb = mem.get('MemAvailable', 0) // 1024
+        used_mb = max(0, tot_mb - avail_mb)
+        used_pct = round((used_mb / tot_mb) * 100.0, 1) if tot_mb > 0 else 0.0
+        mem_detail = f'已用 {used_mb} / {tot_mb} MB ({used_pct}%)'
+        if used_pct >= 92.0:
+            mem_status = 'error'
+            mem_hint = '内存使用率过高，建议关闭多余进程或增大 Swap 分区'
+        elif used_pct >= 80.0:
+            mem_status = 'warn'
+            mem_hint = '内存占用较高，建议避免同时开启 Gazebo GUI 与 RViz2'
+    except Exception as exc:
+        mem_status = 'warn'
+        mem_detail = f'读取内存信息失败: {exc}'
+        mem_hint = '检查 /proc/meminfo 可读性'
+    checks.append({
+        'id': 'memory',
+        'name': 'Jetson 内存使用率',
+        'status': mem_status,
+        'detail': mem_detail,
+        'fix_hint': mem_hint,
+    })
+
+    # 6. Jetson disk free space (shutil.disk_usage)
+    disk_status = 'ok'
+    disk_detail = ''
+    disk_hint = ''
+    try:
+        disk_target = WS_DIR if os.path.exists(WS_DIR) else '/'
+        usage = shutil.disk_usage(disk_target)
+        free_gb = round(usage.free / (1024.0 ** 3), 2)
+        total_gb = round(usage.total / (1024.0 ** 3), 2)
+        used_pct = round((usage.used / usage.total) * 100.0, 1) if usage.total > 0 else 0.0
+        disk_detail = f'剩余 {free_gb} GB / 共 {total_gb} GB (已用 {used_pct}%)'
+        if free_gb < 2.0 or used_pct >= 95.0:
+            disk_status = 'error'
+            disk_hint = '磁盘剩余空间严重不足，请清理 /tmp 日志、ROS 2 日志或旧地图文件'
+        elif free_gb < 5.0 or used_pct >= 85.0:
+            disk_status = 'warn'
+            disk_hint = '磁盘剩余空间偏低，建议定期清理日志与缓存'
+    except Exception as exc:
+        disk_status = 'warn'
+        disk_detail = f'磁盘检查失败: {exc}'
+        disk_hint = '检查工作目录磁盘挂载状态'
+    checks.append({
+        'id': 'disk',
+        'name': 'Jetson 磁盘剩余空间',
+        'status': disk_status,
+        'detail': disk_detail,
+        'fix_hint': disk_hint,
+    })
+
+    # 7. CPU temperature & load (get_jetson_sysinfo)
+    sysinfo = get_jetson_sysinfo()
+    temp_c = float(sysinfo.get('cpu_temp_c', 0.0) or 0.0)
+    load1 = float(sysinfo.get('load1', 0.0) or 0.0)
+    cpu_status = 'ok'
+    cpu_hint = ''
+    if temp_c >= 80.0 or load1 >= 8.0:
+        cpu_status = 'error'
+        cpu_hint = 'CPU 温度或负载过高，请检查 Jetson 散热风扇并降低仿真/推理负载'
+    elif temp_c >= 70.0 or load1 >= 4.0:
+        cpu_status = 'warn'
+        cpu_hint = 'CPU 温度或负载偏高，建议确认散热良好'
+    temp_str = f'{temp_c:.1f}°C' if temp_c > 0 else 'N/A'
+    checks.append({
+        'id': 'cpu_thermal',
+        'name': 'CPU 温度与负载',
+        'status': cpu_status,
+        'detail': f'温度: {temp_str} · 1分钟负载: {load1:.2f}',
+        'fix_hint': cpu_hint,
+    })
+
+    statuses = {c['status'] for c in checks}
+    if 'error' in statuses:
+        overall = 'error'
+    elif 'warn' in statuses:
+        overall = 'warn'
+    else:
+        overall = 'ok'
+
+    return {
+        'ok': True,
+        'overall': overall,
+        'timestamp': time.strftime('%Y-%m-%d %H:%M:%S'),
+        'checks': checks,
+    }
+
+
+@api_v1.get('/state')
+def api_state():
+    return _build_state_payload()
+
+
+@api_v1.websocket('/ws/state')
+async def api_ws_state(websocket: WebSocket):
+    await websocket.accept()
+    try:
+        while True:
+            await websocket.send_json(_build_state_payload())
+            try:
+                msg = await asyncio.wait_for(websocket.receive(), timeout=0.25)
+                if isinstance(msg, dict) and msg.get('type') == 'websocket.disconnect':
+                    break
+            except asyncio.TimeoutError:
+                pass
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        return
+
+
+@api_v1.get('/system/checkup')
+def api_system_checkup():
+    return run_system_checkup()
+
+
+@api_v1.post('/tts/test')
+def api_tts_test(body: Dict[str, Any]):
+    text = str(body.get('text') or '你好，欢迎回家').strip() or '你好，欢迎回家'
+    engine = speak_text_async(text)
+    return {'ok': True, 'engine': engine, 'text': text}
+
+
+@api_v1.get('/alerts/config')
+def api_get_alerts_config():
+    return {'ok': True, 'config': load_alerts_config()}
+
+
+@api_v1.post('/alerts/config')
+def api_set_alerts_config(body: Dict[str, Any]):
+    saved = save_alerts_config(body)
+    return {'ok': True, 'config': saved}
 
 
 @api_v1.get('/sensors')
@@ -1668,6 +2139,7 @@ def api_list_faces():
         'faces': FACE_ENGINE.list_faces(),
         'threshold': FACE_ENGINE.threshold,
         'greet_enabled': FACE_ENGINE.greet_enabled,
+        'tts_enabled': getattr(FACE_ENGINE, 'tts_enabled', True),
         'backend': getattr(FACE_ENGINE, 'backend', 'haar_hog'),
         'backend_label': getattr(FACE_ENGINE, 'backend_label', 'Haar + CLAHE/HOG'),
     }
@@ -1689,9 +2161,16 @@ def api_face_image(filename: str):
 def api_faces_config(body: Dict[str, Any]):
     if 'greet_enabled' in body:
         FACE_ENGINE.greet_enabled = bool(body['greet_enabled'])
+    if 'tts_enabled' in body:
+        FACE_ENGINE.tts_enabled = bool(body['tts_enabled'])
     if 'match_threshold' in body:
         FACE_ENGINE.threshold = float(body['match_threshold'])
-    return {'ok': True, 'greet_enabled': FACE_ENGINE.greet_enabled, 'threshold': FACE_ENGINE.threshold}
+    return {
+        'ok': True,
+        'greet_enabled': FACE_ENGINE.greet_enabled,
+        'tts_enabled': getattr(FACE_ENGINE, 'tts_enabled', True),
+        'threshold': FACE_ENGINE.threshold,
+    }
 
 
 @api_v1.post('/faces/enroll')
@@ -1767,11 +2246,57 @@ def api_camera_stream():
     placeholder = make_placeholder_jpeg()
 
     def frame_gen():
-        while True:
-            with ROS_BRIDGE.lock:
-                jpg = ROS_BRIDGE.latest_ann_jpg or placeholder
-            yield b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + str(len(jpg)).encode() + b'\r\n\r\n' + jpg + b'\r\n'
-            time.sleep(0.16)
+        try:
+            while True:
+                with ROS_BRIDGE.lock:
+                    jpg = ROS_BRIDGE.latest_ann_jpg or placeholder
+                yield b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + str(len(jpg)).encode() + b'\r\n\r\n' + jpg + b'\r\n'
+                time.sleep(0.16)
+        except (GeneratorExit, BrokenPipeError, ConnectionResetError, OSError):
+            return
+        except Exception:
+            return
+
+    return StreamingResponse(
+        frame_gen(),
+        media_type='multipart/x-mixed-replace; boundary=frame',
+        headers={'Cache-Control': 'no-cache'},
+    )
+
+
+@api_v1.get('/stream/gazebo')
+def api_gazebo_stream(request: Request, max_frames: int = Query(default=0, ge=0)):
+    gz_path = '/tmp/yardbot_gazebo.jpg'
+    sim_placeholder = make_placeholder_jpeg('Gazebo 3D Sim (Start Mapping / Nav2)')
+    real_placeholder = make_placeholder_jpeg('Physical Mode (Gazebo Disabled)')
+
+    async def frame_gen():
+        sent = 0
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                jpg = None
+                is_sim = PROC_CTRL is not None and PROC_CTRL.mode == 'sim'
+                if is_sim and os.path.isfile(gz_path):
+                    try:
+                        with open(gz_path, 'rb') as f:
+                            data = f.read()
+                        if len(data) > 512:
+                            jpg = data
+                    except OSError:
+                        jpg = None
+                if jpg is None:
+                    jpg = sim_placeholder if is_sim else real_placeholder
+                yield b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + str(len(jpg)).encode() + b'\r\n\r\n' + jpg + b'\r\n'
+                sent += 1
+                if max_frames > 0 and sent >= max_frames:
+                    break
+                await asyncio.sleep(0.4)
+        except (asyncio.CancelledError, GeneratorExit, BrokenPipeError, ConnectionResetError, OSError):
+            return
+        except Exception:
+            return
 
     return StreamingResponse(
         frame_gen(),
@@ -1809,6 +2334,9 @@ def main():
 
     spin_thread = threading.Thread(target=rclpy.spin, args=(ROS_BRIDGE,), daemon=True)
     spin_thread.start()
+
+    scheduler_thread = threading.Thread(target=_patrol_scheduler_loop, daemon=True)
+    scheduler_thread.start()
 
     port = int(os.environ.get('YARDBOT_PORT', '8080'))
     print(f'[YardBot Console] FastAPI listening on http://0.0.0.0:{port} (API: /api/v1/*, Docs: /docs, UI: /#/)', flush=True)
