@@ -303,6 +303,27 @@ class TestFastAPIEndpointsAndLifecycle(unittest.TestCase):
             self.assertFalse(r.json()['ok'])
             self.assertIn('boom', r.json()['error'])
 
+    def test_yunet_sface_deep_face_engine(self):
+        laowang = os.path.join(REPO_ROOT, 'assets', 'faces', 'laowang.png')
+        stranger = os.path.join(REPO_ROOT, 'assets', 'faces', 'stranger.png')
+        if not (os.path.isfile(laowang) and os.path.isfile(stranger)):
+            self.skipTest('face portraits missing')
+        if not hasattr(self.srv.cv2, 'FaceDetectorYN'):
+            self.skipTest('real cv2 not loaded in this test runner process')
+        fdir = os.path.join(self.tmp.name, 'faces_test')
+        os.makedirs(fdir, exist_ok=True)
+        fe = self.srv.FaceEngine(fdir, os.path.join(fdir, 'meta.json'))
+        self.assertEqual(fe.backend, 'yunet_sface')
+        img_lw = self.srv.cv2.imread(laowang)
+        img_st = self.srv.cv2.imread(stranger)
+        fe.enroll('老王', '你好老王', img_lw)
+        events = []
+        fe.process_frame(img_lw, event_cb=events.append)
+        self.assertTrue(any(e['type'] == 'familiar_greeting' for e in events))
+        events.clear()
+        fe.process_frame(img_st, event_cb=events.append)
+        self.assertTrue(any(e['type'] == 'stranger_detected' for e in events))
+
 
 if __name__ == '__main__':
     unittest.main()

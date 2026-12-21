@@ -28,7 +28,7 @@ export default function NavigationPage({
   const [selectedRouteIdx, setSelectedRouteIdx] = useState('');
   const [loopPatrol, setLoopPatrol] = useState(false);
   const [greetEnabled, setGreetEnabled] = useState(true);
-  const [threshold, setThreshold] = useState(0.70);
+  const [threshold, setThreshold] = useState(0.45);
   const [plannerId, setPlannerId] = useState('GridBased');
   const [controllerId, setControllerId] = useState('FollowPath');
   const [camTick, setCamTick] = useState(Date.now());
@@ -247,9 +247,9 @@ export default function NavigationPage({
             遇到熟人自动打招呼
           </label>
           <div className="range-row">
-            <span>比对阈值：<b>{Math.round(threshold * 100)}%</b></span>
+            <span>比对阈值（{appState?.face_backend || 'YuNet+SFace'}）：<b>{Math.round(threshold * 100)}%</b></span>
             <input
-              type="range" min="0.50" max="0.90" step="0.02"
+              type="range" min="0.30" max="0.90" step="0.02"
               value={threshold}
               onChange={(e) => updateFaceConfig(greetEnabled, Number(e.target.value))}
             />

@@ -219,28 +219,60 @@ def extract_face_descriptor(bgr_face: np.ndarray) -> np.ndarray:
 
 
 class FaceEngine:
-    """Thread-safe local OpenCV face detector & familiar-person gallery."""
+    """Thread-safe local face detector & familiar-person gallery.
+    Prefers deep learning OpenCV YuNet + SFace (128-D ONNX embeddings with 5-point alignment),
+    and automatically falls back to Haar + CLAHE/HOG/Color if ONNX models are unavailable.
+    """
     def __init__(self, faces_dir: str, meta_file: str):
         self.faces_dir = faces_dir
         self.meta_file = meta_file
         self.lock = threading.Lock()
         self.gallery = []
-        self.threshold = 0.70
         self.greet_enabled = True
         self.last_greet_ts = {}
         self.active_banner = ''
         self.banner_until = 0.0
 
+        self.backend = 'haar_hog'
+        self.backend_label = 'Haar + CLAHE/HOG (Fallback)'
+        self.threshold = 0.70
+        self.yunet = None
+        self.sface = None
         self.detector = None
-        for path in (
-            '/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml',
-            '/usr/share/opencv4/haarcascades/haarcascade_frontalface_alt2.xml',
-        ):
-            if os.path.exists(path):
-                d = cv2.CascadeClassifier(path)
-                if not d.empty():
-                    self.detector = d
-                    break
+
+        # 1. Try Deep Learning YuNet + SFace ONNX (OpenCV >= 4.5.4)
+        model_dirs = [
+            os.path.join(WS_DIR, 'models'),
+            os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), 'models'),
+            os.path.join(BASE_DIR, 'models'),
+        ]
+        if hasattr(cv2, 'FaceDetectorYN') and hasattr(cv2, 'FaceRecognizerSF'):
+            for mdir in model_dirs:
+                yn_path = os.path.join(mdir, 'face_detection_yunet_2023mar.onnx')
+                sf_path = os.path.join(mdir, 'face_recognition_sface_2021dec.onnx')
+                if os.path.isfile(yn_path) and os.path.isfile(sf_path):
+                    try:
+                        self.yunet = cv2.FaceDetectorYN.create(yn_path, '', (320, 320), 0.72, 0.3, 5000)
+                        self.sface = cv2.FaceRecognizerSF.create(sf_path, '')
+                        self.backend = 'yunet_sface'
+                        self.backend_label = 'YuNet + SFace ONNX (128-D Deep)'
+                        self.threshold = 0.45
+                        break
+                    except Exception:
+                        self.yunet = None
+                        self.sface = None
+
+        # 2. Fallback Haar Cascade detector
+        if hasattr(cv2, 'CascadeClassifier'):
+            for path in (
+                '/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml',
+                '/usr/share/opencv4/haarcascades/haarcascade_frontalface_alt2.xml',
+            ):
+                if os.path.exists(path):
+                    d = cv2.CascadeClassifier(path)
+                    if not d.empty():
+                        self.detector = d
+                        break
 
         self._ensure_default_face()
         self.reload()
@@ -266,13 +298,42 @@ class FaceEngine:
             with open(self.meta_file, 'w', encoding='utf-8') as f:
                 json.dump(meta, f, ensure_ascii=False, indent=2)
 
+    def _detect_yunet(self, bgr: np.ndarray):
+        if self.yunet is None or bgr is None or bgr.size == 0:
+            return []
+        h, w = bgr.shape[:2]
+        self.yunet.setInputSize((w, h))
+        _, faces = self.yunet.detect(bgr)
+        if faces is None or len(faces) == 0:
+            return []
+        return faces
+
     def detect_faces(self, bgr: np.ndarray):
-        if self.detector is None or bgr is None:
+        if bgr is None:
+            return []
+        if self.backend == 'yunet_sface' and self.yunet is not None:
+            raw_faces = self._detect_yunet(bgr)
+            return [(int(f[0]), int(f[1]), int(f[2]), int(f[3])) for f in raw_faces]
+        if self.detector is None:
             return []
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         gray = cv2.equalizeHist(gray)
         faces = self.detector.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(36, 36))
         return faces if len(faces) > 0 else []
+
+    def _extract_embedding(self, bgr: np.ndarray, yunet_row=None):
+        if self.backend == 'yunet_sface' and self.sface is not None:
+            if yunet_row is not None:
+                aligned = self.sface.alignCrop(bgr, yunet_row)
+            else:
+                aligned = cv2.resize(bgr, (112, 112), interpolation=cv2.INTER_AREA)
+            return self.sface.feature(aligned)
+        return extract_face_descriptor(bgr)
+
+    def _match_embedding(self, emb1, emb2) -> float:
+        if self.backend == 'yunet_sface' and self.sface is not None:
+            return float(self.sface.match(emb1, emb2, cv2.FaceRecognizerSF_FR_COSINE))
+        return float(np.dot(emb1, emb2))
 
     def reload(self):
         with self.lock:
@@ -292,14 +353,22 @@ class FaceEngine:
                 img = cv2.imread(fpath)
                 if img is None:
                     continue
-                faces = self.detect_faces(img)
-                if len(faces) > 0:
-                    x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
-                    roi = img[y:y + h, x:x + w]
+                if self.backend == 'yunet_sface' and self.yunet is not None:
+                    raw_faces = self._detect_yunet(img)
+                    if len(raw_faces) > 0:
+                        best_row = max(raw_faces, key=lambda r: float(r[2]) * float(r[3]))
+                        desc = self._extract_embedding(img, best_row)
+                    else:
+                        desc = self._extract_embedding(img, None)
                 else:
-                    H, W = img.shape[:2]
-                    roi = img[int(H * 0.12):int(H * 0.88), int(W * 0.12):int(W * 0.88)]
-                desc = extract_face_descriptor(roi)
+                    faces = self.detect_faces(img)
+                    if len(faces) > 0:
+                        x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+                        roi = img[y:y + h, x:x + w]
+                    else:
+                        H, W = img.shape[:2]
+                        roi = img[int(H * 0.12):int(H * 0.88), int(W * 0.12):int(W * 0.88)]
+                    desc = extract_face_descriptor(roi)
                 item = dict(info)
                 item['key'] = key
                 item['desc'] = desc
@@ -392,20 +461,31 @@ class FaceEngine:
             greet_on = self.greet_enabled
 
         cv2.rectangle(ann, (0, 0), (ann.shape[1], 30), (16, 22, 32), -1)
+        eng_tag = 'YuNet+SFace' if self.backend == 'yunet_sface' else 'Haar+HOG'
         cv2.putText(
             ann,
-            f'YARDBOT CAM | Gallery: {len(gallery)} | Greet: {"ON" if greet_on else "OFF"} | Thresh: {thresh:.2f}',
-            (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (130, 200, 255), 1, cv2.LINE_AA
+            f'YARDBOT [{eng_tag}] | Gallery: {len(gallery)} | Greet: {"ON" if greet_on else "OFF"} | Thresh: {thresh:.2f}',
+            (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (130, 200, 255), 1, cv2.LINE_AA
         )
 
-        faces = self.detect_faces(frame)
-        for (x, y, w, h) in faces:
-            roi = frame[y:y + h, x:x + w]
-            desc = extract_face_descriptor(roi)
+        if self.backend == 'yunet_sface' and self.yunet is not None:
+            raw_faces = self._detect_yunet(frame)
+            detections = [((max(0, int(r[0])), max(0, int(r[1])), int(r[2]), int(r[3])), r) for r in raw_faces]
+        else:
+            detections = [(box, None) for box in self.detect_faces(frame)]
+
+        for (x, y, w, h), yunet_row in detections:
+            if w <= 0 or h <= 0:
+                continue
+            if yunet_row is not None:
+                desc = self._extract_embedding(frame, yunet_row)
+            else:
+                roi = frame[y:y + h, x:x + w]
+                desc = extract_face_descriptor(roi)
             best_score = -1.0
             best_person = None
             for p in gallery:
-                sc = float(np.dot(desc, p['desc']))
+                sc = self._match_embedding(desc, p['desc'])
                 if sc > best_score:
                     best_score = sc
                     best_person = p
@@ -1328,6 +1408,7 @@ def api_state():
         },
         'greet_enabled': FACE_ENGINE.greet_enabled,
         'match_threshold': FACE_ENGINE.threshold,
+        'face_backend': getattr(FACE_ENGINE, 'backend_label', 'YuNet + SFace ONNX'),
         'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode),
         'sys': get_jetson_sysinfo(),
         'robot_pose': pose,
@@ -1583,7 +1664,13 @@ def api_save_routes(body: Dict[str, Any]):
 # ---------------- Faces & Camera Stream ----------------
 @api_v1.get('/faces')
 def api_list_faces():
-    return {'faces': FACE_ENGINE.list_faces(), 'threshold': FACE_ENGINE.threshold, 'greet_enabled': FACE_ENGINE.greet_enabled}
+    return {
+        'faces': FACE_ENGINE.list_faces(),
+        'threshold': FACE_ENGINE.threshold,
+        'greet_enabled': FACE_ENGINE.greet_enabled,
+        'backend': getattr(FACE_ENGINE, 'backend', 'haar_hog'),
+        'backend_label': getattr(FACE_ENGINE, 'backend_label', 'Haar + CLAHE/HOG'),
+    }
 
 
 @api_v1.get('/faces/image/{filename:path}')
