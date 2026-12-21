@@ -1460,10 +1460,14 @@ def render_map_png(name: str):
 
 
 def make_placeholder_jpeg(text: str = 'Waiting for Robot Camera Stream...'):
-    img = np.full((360, 480, 3), (20, 26, 38), dtype=np.uint8)
-    cv2.putText(img, text, (40, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (140, 165, 195), 2, cv2.LINE_AA)
-    _, jpg = cv2.imencode('.jpg', img)
-    return jpg.tobytes()
+    if hasattr(cv2, 'putText') and hasattr(cv2, 'imencode'):
+        img = np.full((360, 480, 3), (20, 26, 38), dtype=np.uint8)
+        cv2.putText(img, text, (40, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (140, 165, 195), 2, cv2.LINE_AA)
+        _, jpg = cv2.imencode('.jpg', img)
+        return jpg.tobytes()
+    buf = io.BytesIO()
+    PILImage.new('RGB', (480, 360), (20, 26, 38)).save(buf, format='JPEG')
+    return buf.getvalue()
 
 
 # Globals initialized in main()
