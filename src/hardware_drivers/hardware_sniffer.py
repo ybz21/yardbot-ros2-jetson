@@ -355,8 +355,14 @@ def sniff_lidars() -> List[Dict[str, object]]:
             if 'ydlidar' in low_dev or 'ydlidar' in low_info:
                 brand_guess = 'ydlidar'
                 baud_guess = 128000
-            elif 'ldlidar' in low_dev or 'ch9102' in low_info:
-                brand_guess = 'custom'
+            elif vid == '15d1' or 'hokuyo' in low_info:
+                brand_guess = 'hokuyo'
+                baud_guess = 115200
+            elif 'ldlidar' in low_dev or 'ch9102' in low_info or 'ld19' in low_info or 'ld06' in low_info:
+                brand_guess = 'ldlidar'
+                baud_guess = 230400
+            elif 'lds01' in low_dev or 'lfcd' in low_info:
+                brand_guess = 'lds01'
                 baud_guess = 230400
             elif 'rplidar' in low_dev or (vid == '10c4' and pid == 'ea60'):
                 brand_guess = 'rplidar'

@@ -22,12 +22,18 @@ from typing import Callable, List, Optional, Tuple
 
 BRAND_PACKAGES = {
     'rplidar': 'rplidar_ros',
+    'lds01': 'hls_lfcd_lds_driver',
+    'hokuyo': 'urg_node',
+    'ldlidar': 'ldlidar_stl_ros2',
     'ydlidar': 'ydlidar_ros2_driver',
     'custom': None,
 }
 
 BRAND_INSTALL_HINTS = {
     'rplidar': '请安装思岚 ROS 2 驱动包: sudo apt install -y ros-foxy-rplidar-ros',
+    'lds01': '请安装小米/LDS-01 驱动包: sudo apt install -y ros-foxy-hls-lfcd-lds-driver',
+    'hokuyo': '请安装北阳 Hokuyo 驱动包: sudo apt install -y ros-foxy-urg-node',
+    'ldlidar': '请编译安装乐动 LD19/LD06 驱动包 ldlidar_stl_ros2 到工作空间并 source install/setup.bash',
     'ydlidar': '请编译安装 YDLIDAR ROS 2 驱动包 ydlidar_ros2_driver 到工作空间并 source install/setup.bash',
 }
 
@@ -96,6 +102,30 @@ def build_lidar_command(brand: str, port: str, baudrate: int, frame_id: str) -> 
             '-p', f'serial_baudrate:={baudrate}',
             '-p', f'frame_id:={frame_id}',
             '-p', 'angle_compensate:=true',
+        ]
+    if brand == 'lds01':
+        return [
+            'ros2', 'run', 'hls_lfcd_lds_driver', 'hlds_laser_publisher',
+            '--ros-args',
+            '-p', f'port:={port}',
+            '-p', f'frame_id:={frame_id}',
+        ]
+    if brand == 'hokuyo':
+        return [
+            'ros2', 'run', 'urg_node', 'urg_node_driver',
+            '--ros-args',
+            '-p', f'serial_port:={port}',
+            '-p', f'serial_baud:={baudrate}',
+            '-p', f'laser_frame_id:={frame_id}',
+        ]
+    if brand == 'ldlidar':
+        return [
+            'ros2', 'run', 'ldlidar_stl_ros2', 'ldlidar_stl_ros2_node',
+            '--ros-args',
+            '-p', 'product_name:=LDLiDAR_LD19',
+            '-p', f'port_name:={port}',
+            '-p', f'port_baudrate:={baudrate}',
+            '-p', f'frame_id:={frame_id}',
         ]
     if brand == 'ydlidar':
         return [
@@ -237,7 +267,7 @@ def run_with_restart(
 
 def main():
     ap = argparse.ArgumentParser(description='YardBot Real 2D LiDAR Driver Wrapper')
-    ap.add_argument('--brand', default='rplidar', choices=['rplidar', 'ydlidar', 'custom'])
+    ap.add_argument('--brand', default='rplidar', choices=['rplidar', 'lds01', 'hokuyo', 'ldlidar', 'ydlidar', 'custom'])
     ap.add_argument('--port', default='/dev/ttyUSB0')
     ap.add_argument('--baudrate', type=int, default=115200)
     ap.add_argument('--frame_id', default='laser_link')
