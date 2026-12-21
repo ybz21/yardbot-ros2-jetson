@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YardBot Console — 院子自主巡逻机器人控制系统</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <!-- Top Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">YB</div>
+      <div>
+        <h1>YardBot 院子巡逻机器人控制台</h1>
+        <p class="subtitle">Jetson Xavier NX · ROS 2 Foxy · Nav2 自主避障 · 本地人脸比对打招呼</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <div class="sys-pill" id="sys-pill">RAM -- | Temp --°C | Load --</div>
+      <div class="mode-switch">
+        <button id="btn-mode-sim" class="mode-btn active" onclick="setMode('sim')">仿真模式 (Gazebo)</button>
+        <button id="btn-mode-real" class="mode-btn" onclick="setMode('real')">物理世界 (真机)</button>
+      </div>
+      <button class="btn btn-outline" onclick="probeSensorsNow()">探测传感器</button>
+      <button class="btn btn-danger" onclick="stopAllStacks()">停止全部</button>
+    </div>
+  </header>
+
+  <!-- Live Sensor Status Strip -->
+  <section class="sensor-bar" id="sensor-bar">
+    <div class="sensor-card"><span class="dot"></span><div><div class="s-name">正在探测传感器...</div><div class="s-detail">请稍候</div></div></div>
+  </section>
+
+  <!-- Navigation Tabs -->
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="mapping" onclick="switchTab('mapping')">1. 建图（SLAM）</button>
+    <button class="tab-btn" data-tab="navigation" onclick="switchTab('navigation')">2. 导航（划定路线 · 避障 · 打招呼）</button>
+    <button class="tab-btn" data-tab="faces" onclick="switchTab('faces')">3. 录入人脸（熟人库）</button>
+    <div class="stack-badge" id="stack-badge">当前状态：待机</div>
+  </nav>
+
+  <!-- TAB 1: MAPPING -->
+  <main id="tab-mapping" class="tab-panel active">
+    <div class="grid-main">
+      <div class="panel canvas-panel">
+        <div class="panel-hdr">
+          <span>实时建图画布（SLAM OccupancyGrid + 激光雷达 /scan）</span>
+          <span class="mono" id="map-pose-txt">Pose: (0.00, 0.00)</span>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="mapping-canvas" width="760" height="600"></canvas>
+        </div>
+      </div>
+
+      <div class="side-col">
+        <div class="panel">
+          <div class="panel-hdr"><span>建图控制</span></div>
+          <label class="check-row">
+            <input type="checkbox" id="chk-auto-map" checked />
+            <span>仿真模式下自动巡航扫描全院</span>
+          </label>
+          <div class="btn-row">
+            <button class="btn btn-primary" onclick="startMapping()">启动建图</button>
+            <button class="btn btn-outline" onclick="stopAllStacks()">停止建图</button>
+          </div>
+          <div class="form-row">
+            <input type="text" id="input-map-name" value="courtyard_map" placeholder="输入地图名称" />
+            <button class="btn btn-success" onclick="saveMap()">保存地图</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-hdr"><span>手动遥控（发布 /cmd_vel）</span></div>
+          <div class="teleop-grid">
+            <div></div>
+            <button class="btn btn-outline" onmousedown="teleop(0.45,0)" onmouseup="teleop(0,0)" onclick="teleopPulse(0.45,0)">▲ 前进</button>
+            <div></div>
+            <button class="btn btn-outline" onmousedown="teleop(0,0.9)" onmouseup="teleop(0,0)" onclick="teleopPulse(0,0.9)">◀ 左转</button>
+            <button class="btn btn-danger" onclick="teleop(0,0)">■ 急停</button>
+            <button class="btn btn-outline" onmousedown="teleop(0,-0.9)" onmouseup="teleop(0,0)" onclick="teleopPulse(0,-0.9)">▶ 右转</button>
+            <div></div>
+            <button class="btn btn-outline" onmousedown="teleop(-0.35,0)" onmouseup="teleop(0,0)" onclick="teleopPulse(-0.35,0)">▼ 后退</button>
+            <div></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-hdr"><span>已保存地图库</span><button class="btn-sm" onclick="refreshMaps()">刷新</button></div>
+          <div id="saved-maps-list" class="maps-list">加载中...</div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- TAB 2: NAVIGATION (ROUTE + AVOIDANCE + GREETING) -->
+  <main id="tab-navigation" class="tab-panel">
+    <div class="grid-main">
+      <div class="panel canvas-panel">
+        <div class="panel-hdr">
+          <span>交互巡逻路线画布（点击地图空白处添加巡逻航点）</span>
+          <span class="mono" id="nav-status-txt">状态：空闲</span>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="nav-canvas" width="760" height="600"></canvas>
+        </div>
+        <div class="canvas-legend">
+          <span><i class="dot-lg c-wp"></i> 划定航点路线</span>
+          <span><i class="dot-lg c-plan"></i> Nav2 A* 全局规划</span>
+          <span><i class="dot-lg c-trail"></i> 实走避障轨迹</span>
+          <span><i class="dot-lg c-scan"></i> 实时雷达 /scan</span>
+          <span><i class="dot-lg c-bot"></i> 机器人位姿</span>
+        </div>
+      </div>
+
+      <div class="side-col">
+        <div class="panel">
+          <div class="panel-hdr"><span>1. 启动 Nav2 导航与人脸比对</span></div>
+          <div class="form-row">
+            <select id="select-nav-map"></select>
+            <button class="btn btn-primary" onclick="startNavigation()">启动导航系统</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-hdr">
+            <span>2. 划定路线与打招呼策略</span>
+            <span class="mono" id="wp-count">0 航点</span>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-outline" onclick="loadPresetRoute()">载入推荐院子路线</button>
+            <button class="btn btn-outline" onclick="undoWaypoint()">撤销一点</button>
+            <button class="btn btn-outline" onclick="clearWaypoints()">清空</button>
+          </div>
+          <div class="toggle-row">
+            <label class="check-row"><input type="checkbox" id="chk-greet" checked onchange="updateFaceConfig()" /> <span>遇熟人主动打招呼</span></label>
+            <label class="check-row"><input type="checkbox" id="chk-loop" /> <span>循环巡逻</span></label>
+          </div>
+          <div class="slider-row">
+            <span>比对阈值：<b id="thresh-val">0.70</b></span>
+            <input type="range" id="range-thresh" min="0.55" max="0.90" step="0.02" value="0.70" oninput="document.getElementById('thresh-val').textContent=Number(this.value).toFixed(2)" onchange="updateFaceConfig()" />
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-success" onclick="startPatrol()">开始按路线巡逻</button>
+            <button class="btn btn-danger" onclick="stopPatrol()">紧急停止</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-hdr"><span>前置相机实时画面（人脸检测与打招呼）</span></div>
+          <img id="nav-cam-stream" class="cam-view" src="/api/camera/snapshot.jpg" alt="Robot Front Camera" />
+        </div>
+
+        <div class="panel">
+          <div class="panel-hdr"><span>实时导航与打招呼事件日志</span></div>
+          <div id="event-log" class="event-log"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- TAB 3: FACE ENROLLMENT -->
+  <main id="tab-faces" class="tab-panel">
+    <div class="grid-faces">
+      <div class="panel">
+        <div class="panel-hdr"><span>录入新熟人人脸（实时热更新至巡逻比对库）</span></div>
+        <div class="form-group">
+          <label>熟人姓名</label>
+          <input type="text" id="face-name" placeholder="例如：老王、小李、张阿姨" />
+        </div>
+        <div class="form-group">
+          <label>自定义打招呼问候语</label>
+          <input type="text" id="face-greeting" placeholder="例如：你好，老王！欢迎回家！" />
+        </div>
+        <div class="form-group">
+          <label>方式 A：上传正面人像照片</label>
+          <input type="file" id="face-file" accept="image/*" onchange="previewUploadFace(this)" />
+          <div id="upload-preview-wrap" class="preview-box hidden">
+            <img id="upload-preview" alt="preview" />
+          </div>
+          <button class="btn btn-primary full-w" onclick="enrollUploadedFace()">上传照片并录入熟人库</button>
+        </div>
+
+        <div class="divider">或</div>
+
+        <div class="form-group">
+          <label>方式 B：从机器人前置相机实时抓拍录入</label>
+          <img id="enroll-cam-stream" class="cam-view" src="/api/camera/snapshot.jpg" alt="Camera Snapshot" />
+          <div class="btn-row" style="margin-top:8px;">
+            <button class="btn btn-outline" onclick="refreshEnrollSnap()">刷新抓拍预览</button>
+            <button class="btn btn-success" onclick="enrollFromCamera()">抓拍当前画面并录入</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-hdr">
+          <span>已录入熟人底库</span>
+          <button class="btn-sm" onclick="refreshFaces()">刷新</button>
+        </div>
+        <div id="faces-gallery" class="faces-gallery">加载中...</div>
+      </div>
+    </div>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

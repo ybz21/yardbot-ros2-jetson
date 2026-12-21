@@ -1,0 +1,17 @@
+# Large video recordings & raw logs (kept locally, excluded from Git)
+*.mp4
+*.jsonl
+*.log
+
+# Python & ROS 2 build artifacts
+__pycache__/
+*.py[cod]
+build/
+install/
+log/
+.colcon/
+
+# OS & Editor
+.DS_Store
+.vscode/
+.idea/

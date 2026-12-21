@@ -1,0 +1,223 @@
+<?xml version="1.0" ?>
+<sdf version="1.6">
+  <world name="courtyard_patrol">
+    <physics type="ode">
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>250</real_time_update_rate>
+    </physics>
+
+    <scene>
+      <ambient>0.75 0.75 0.73 1</ambient>
+      <background>0.55 0.72 0.88 1</background>
+      <shadows>false</shadows>
+    </scene>
+
+    <gui fullscreen="0">
+      <camera name="user_camera">
+        <pose>0.0 -11.8 11.4 0 0.78 1.5708</pose>
+        <view_controller>orbit</view_controller>
+      </camera>
+    </gui>
+
+    <light name="sun_light" type="directional">
+      <cast_shadows>false</cast_shadows>
+      <pose>0 0 12 0 0 0</pose>
+      <diffuse>0.9 0.9 0.85 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.3 0.2 -0.9</direction>
+    </light>
+
+    <!-- Courtyard Ground -->
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry><plane><normal>0 0 1</normal><size>40 40</size></plane></geometry>
+          <surface><friction><ode><mu>100</mu><mu2>50</mu2></ode></friction></surface>
+        </collision>
+        <visual name="visual">
+          <geometry><plane><normal>0 0 1</normal><size>40 40</size></plane></geometry>
+          <material><ambient>0.76 0.74 0.68 1</ambient><diffuse>0.76 0.74 0.68 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Identical Courtyard Architecture -->
+    <model name="courtyard_structure">
+      <static>true</static>
+      <link name="house_north">
+        <pose>0 5.0 1.0 0 0 0</pose>
+        <collision name="c"><geometry><box><size>12.2 0.25 2.0</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>12.2 0.25 2.0</size></box></geometry>
+          <material><ambient>0.84 0.78 0.68 1</ambient><diffuse>0.84 0.78 0.68 1</diffuse></material></visual>
+      </link>
+      <link name="wall_south">
+        <pose>0 -5.0 0.7 0 0 0</pose>
+        <collision name="c"><geometry><box><size>12.2 0.2 1.4</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>12.2 0.2 1.4</size></box></geometry>
+          <material><ambient>0.64 0.36 0.28 1</ambient><diffuse>0.64 0.36 0.28 1</diffuse></material></visual>
+      </link>
+      <link name="wall_west">
+        <pose>-6.0 0 0.7 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.2 10.2 1.4</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>0.2 10.2 1.4</size></box></geometry>
+          <material><ambient>0.64 0.36 0.28 1</ambient><diffuse>0.64 0.36 0.28 1</diffuse></material></visual>
+      </link>
+      <link name="wall_east">
+        <pose>6.0 0 0.7 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.2 10.2 1.4</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>0.2 10.2 1.4</size></box></geometry>
+          <material><ambient>0.64 0.36 0.28 1</ambient><diffuse>0.64 0.36 0.28 1</diffuse></material></visual>
+      </link>
+      <link name="central_flowerbed">
+        <pose>0.0 0.3 0.35 0 0 0</pose>
+        <collision name="c"><geometry><cylinder><radius>0.90</radius><length>0.7</length></cylinder></geometry></collision>
+        <visual name="v_rim"><geometry><cylinder><radius>0.90</radius><length>0.55</length></cylinder></geometry>
+          <material><ambient>0.58 0.56 0.52 1</ambient><diffuse>0.58 0.56 0.52 1</diffuse></material></visual>
+        <visual name="v_bush"><pose>0 0 0.35 0 0 0</pose><geometry><cylinder><radius>0.76</radius><length>0.30</length></cylinder></geometry>
+          <material><ambient>0.22 0.58 0.26 1</ambient><diffuse>0.22 0.58 0.26 1</diffuse></material></visual>
+      </link>
+      <link name="tree_ne">
+        <pose>4.2 3.2 0.6 0 0 0</pose>
+        <collision name="c"><geometry><cylinder><radius>0.28</radius><length>1.2</length></cylinder></geometry></collision>
+        <visual name="trunk"><geometry><cylinder><radius>0.28</radius><length>1.2</length></cylinder></geometry>
+          <material><ambient>0.42 0.28 0.16 1</ambient><diffuse>0.42 0.28 0.16 1</diffuse></material></visual>
+        <visual name="canopy"><pose>0 0 0.95 0 0 0</pose><geometry><sphere><radius>0.85</radius></sphere></geometry>
+          <material><ambient>0.18 0.52 0.22 1</ambient><diffuse>0.18 0.52 0.22 1</diffuse></material></visual>
+      </link>
+      <link name="tree_nw">
+        <pose>-4.2 3.2 0.6 0 0 0</pose>
+        <collision name="c"><geometry><cylinder><radius>0.28</radius><length>1.2</length></cylinder></geometry></collision>
+        <visual name="trunk"><geometry><cylinder><radius>0.28</radius><length>1.2</length></cylinder></geometry>
+          <material><ambient>0.42 0.28 0.16 1</ambient><diffuse>0.42 0.28 0.16 1</diffuse></material></visual>
+        <visual name="canopy"><pose>0 0 0.95 0 0 0</pose><geometry><sphere><radius>0.85</radius></sphere></geometry>
+          <material><ambient>0.18 0.52 0.22 1</ambient><diffuse>0.18 0.52 0.22 1</diffuse></material></visual>
+      </link>
+      <link name="tree_sw">
+        <pose>-4.2 -3.2 0.6 0 0 0</pose>
+        <collision name="c"><geometry><cylinder><radius>0.28</radius><length>1.2</length></cylinder></geometry></collision>
+        <visual name="trunk"><geometry><cylinder><radius>0.28</radius><length>1.2</length></cylinder></geometry>
+          <material><ambient>0.42 0.28 0.16 1</ambient><diffuse>0.42 0.28 0.16 1</diffuse></material></visual>
+        <visual name="canopy"><pose>0 0 0.95 0 0 0</pose><geometry><sphere><radius>0.85</radius></sphere></geometry>
+          <material><ambient>0.18 0.52 0.22 1</ambient><diffuse>0.18 0.52 0.22 1</diffuse></material></visual>
+      </link>
+      <link name="tree_se">
+        <pose>4.2 -3.2 0.6 0 0 0</pose>
+        <collision name="c"><geometry><cylinder><radius>0.28</radius><length>1.2</length></cylinder></geometry></collision>
+        <visual name="trunk"><geometry><cylinder><radius>0.28</radius><length>1.2</length></cylinder></geometry>
+          <material><ambient>0.42 0.28 0.16 1</ambient><diffuse>0.42 0.28 0.16 1</diffuse></material></visual>
+        <visual name="canopy"><pose>0 0 0.95 0 0 0</pose><geometry><sphere><radius>0.85</radius></sphere></geometry>
+          <material><ambient>0.18 0.52 0.22 1</ambient><diffuse>0.18 0.52 0.22 1</diffuse></material></visual>
+      </link>
+      <link name="east_bench">
+        <pose>5.1 0.0 0.35 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.65 1.8 0.7</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>0.65 1.8 0.7</size></box></geometry>
+          <material><ambient>0.55 0.38 0.22 1</ambient><diffuse>0.55 0.38 0.22 1</diffuse></material></visual>
+      </link>
+      <link name="west_planter">
+        <pose>-5.1 0.0 0.35 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.65 1.8 0.7</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>0.65 1.8 0.7</size></box></geometry>
+          <material><ambient>0.24 0.56 0.32 1</ambient><diffuse>0.24 0.56 0.32 1</diffuse></material></visual>
+      </link>
+      <link name="gate_pillar_left">
+        <pose>-1.5 -4.6 0.75 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.45 0.45 1.5</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>0.45 0.45 1.5</size></box></geometry>
+          <material><ambient>0.50 0.48 0.45 1</ambient><diffuse>0.50 0.48 0.45 1</diffuse></material></visual>
+      </link>
+      <link name="gate_pillar_right">
+        <pose>1.5 -4.6 0.75 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.45 0.45 1.5</size></box></geometry></collision>
+        <visual name="v"><geometry><box><size>0.45 0.45 1.5</size></box></geometry>
+          <material><ambient>0.50 0.48 0.45 1</ambient><diffuse>0.50 0.48 0.45 1</diffuse></material></visual>
+      </link>
+    </model>
+
+    <!-- NEW UNMAPPED OBSTACLE #1: Delivery Box blocking East patrol lane (tests Nav2 real-time avoidance!) -->
+    <model name="unmapped_delivery_box">
+      <static>true</static>
+      <pose>2.4 -1.4 0.38 0 0 0.2</pose>
+      <link name="link">
+        <collision name="c"><geometry><box><size>0.70 0.70 0.76</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>0.70 0.70 0.76</size></box></geometry>
+          <material><ambient>0.92 0.45 0.10 1</ambient><diffuse>0.92 0.45 0.10 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- NEW UNMAPPED OBSTACLE #2: Garden Crate blocking West return lane -->
+    <model name="unmapped_garden_crate">
+      <static>true</static>
+      <pose>-2.4 1.2 0.35 0 0 -0.15</pose>
+      <link name="link">
+        <collision name="c"><geometry><box><size>0.65 0.65 0.70</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>0.65 0.65 0.70</size></box></geometry>
+          <material><ambient>0.90 0.68 0.12 1</ambient><diffuse>0.90 0.68 0.12 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- PERSON 1: Familiar Neighbor "老王" (Standing in NE yard facing SW towards patrol robot) -->
+    <model name="person_laowang">
+      <static>true</static>
+      <pose>2.8 2.8 0.0 0 0 -2.356</pose>
+      <link name="body">
+        <collision name="c_torso">
+          <pose>0 0 0.40 0 0 0</pose>
+          <geometry><cylinder><radius>0.22</radius><length>0.80</length></cylinder></geometry>
+        </collision>
+        <visual name="v_torso">
+          <pose>0 0 0.22 0 0 0</pose>
+          <geometry><cylinder><radius>0.20</radius><length>0.44</length></cylinder></geometry>
+          <material><ambient>0.18 0.45 0.72 1</ambient><diffuse>0.18 0.45 0.72 1</diffuse></material>
+        </visual>
+        <!-- Front-facing high-res portrait panel at camera eye level -->
+        <visual name="v_face_board">
+          <pose>0.06 0 0.62 0 0 0</pose>
+          <geometry><box><size>0.04 0.56 0.56</size></box></geometry>
+          <material>
+            <script>
+              <uri>file:///home/jetson/ros2_slam_ws/install/courtyard_patrol_bot/share/courtyard_patrol_bot/materials/scripts</uri>
+              <uri>file:///home/jetson/ros2_slam_ws/install/courtyard_patrol_bot/share/courtyard_patrol_bot/materials/textures</uri>
+              <name>Courtyard/FaceLaoWang</name>
+            </script>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- PERSON 2: Stranger Visitor (Standing in SW yard facing NE towards patrol robot) -->
+    <model name="person_stranger">
+      <static>true</static>
+      <pose>-2.9 -1.5 0.0 0 0 0.785</pose>
+      <link name="body">
+        <collision name="c_torso">
+          <pose>0 0 0.40 0 0 0</pose>
+          <geometry><cylinder><radius>0.22</radius><length>0.80</length></cylinder></geometry>
+        </collision>
+        <visual name="v_torso">
+          <pose>0 0 0.22 0 0 0</pose>
+          <geometry><cylinder><radius>0.20</radius><length>0.44</length></cylinder></geometry>
+          <material><ambient>0.32 0.34 0.38 1</ambient><diffuse>0.32 0.34 0.38 1</diffuse></material>
+        </visual>
+        <visual name="v_face_board">
+          <pose>0.06 0 0.62 0 0 0</pose>
+          <geometry><box><size>0.04 0.56 0.56</size></box></geometry>
+          <material>
+            <script>
+              <uri>file:///home/jetson/ros2_slam_ws/install/courtyard_patrol_bot/share/courtyard_patrol_bot/materials/scripts</uri>
+              <uri>file:///home/jetson/ros2_slam_ws/install/courtyard_patrol_bot/share/courtyard_patrol_bot/materials/textures</uri>
+              <name>Courtyard/FaceStranger</name>
+            </script>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+  </world>
+</sdf>

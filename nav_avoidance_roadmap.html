@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>ROS 2 机器人自主导航与避障全景图</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 1920px;
+    min-height: 1360px;
+    background: linear-gradient(160deg, #0b1120 0%, #10192b 55%, #0d1526 100%);
+    color: #e6edf3;
+    font-family: "Noto Sans CJK SC", "DejaVu Sans", sans-serif;
+    padding: 28px 36px 26px 36px;
+    overflow: hidden;
+  }
+
+  /* Header */
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    border-bottom: 2px solid #24344d;
+    padding-bottom: 14px;
+    margin-bottom: 18px;
+  }
+  .header-left h1 {
+    font-size: 34px;
+    font-weight: 800;
+    letter-spacing: 1px;
+    background: linear-gradient(90deg, #58a6ff, #79e2f2, #56d364);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .header-left p {
+    font-size: 15px;
+    color: #93a6bf;
+    margin-top: 5px;
+  }
+  .header-badge {
+    background: rgba(88, 166, 255, 0.12);
+    border: 1px solid rgba(88, 166, 255, 0.45);
+    color: #79c0ff;
+    padding: 7px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    font-family: "Noto Sans Mono CJK SC", monospace;
+  }
+
+  /* Pipeline Strip */
+  .pipeline-wrap {
+    background: rgba(20, 30, 48, 0.85);
+    border: 1px solid #263954;
+    border-radius: 12px;
+    padding: 14px 18px 14px 18px;
+    margin-bottom: 18px;
+  }
+  .pipeline-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #79c0ff;
+    letter-spacing: 0.8px;
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .pipeline-title span.bt-note {
+    color: #d2a8ff;
+    font-weight: 600;
+  }
+  .pipeline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .p-node {
+    flex: 1;
+    background: #141f33;
+    border: 1px solid #2e4566;
+    border-top: 3px solid #58a6ff;
+    border-radius: 8px;
+    padding: 10px 10px;
+    text-align: center;
+  }
+  .p-node.c2 { border-top-color: #a371f7; }
+  .p-node.c3 { border-top-color: #f2cc60; }
+  .p-node.c4 { border-top-color: #ffa657; }
+  .p-node.c5 { border-top-color: #f778ba; }
+  .p-node.c6 { border-top-color: #3fb950; }
+  .p-node .p-name { font-size: 15px; font-weight: 700; color: #f0f6fc; }
+  .p-node .p-sub {
+    font-size: 11.5px;
+    color: #8ea2bd;
+    margin-top: 4px;
+    font-family: "Noto Sans Mono CJK SC", monospace;
+  }
+  .p-arrow {
+    font-size: 22px;
+    font-weight: 700;
+    color: #4f6f99;
+    flex: 0 0 auto;
+  }
+
+  /* Section Titles */
+  .sec-hdr {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .sec-tag {
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 800;
+    color: #0b1120;
+  }
+  .sec-tag.blue { background: #58a6ff; }
+  .sec-tag.amber { background: #f2cc60; }
+  .sec-tag.green { background: #56d364; }
+  .sec-hdr h2 {
+    font-size: 20px;
+    font-weight: 700;
+    color: #f0f6fc;
+  }
+  .sec-hdr .sec-hint {
+    font-size: 13px;
+    color: #8b9bb4;
+    margin-left: 6px;
+  }
+
+  /* Section 1: Software Stack (5 cols) */
+  .sw-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .card {
+    background: rgba(20, 30, 48, 0.9);
+    border: 1px solid #263852;
+    border-radius: 10px;
+    padding: 13px 14px;
+  }
+  .card h3 {
+    font-size: 15px;
+    font-weight: 700;
+    color: #79c0ff;
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #22324a;
+  }
+  .card ul { list-style: none; }
+  .card li {
+    font-size: 13px;
+    line-height: 1.55;
+    color: #c9d5e4;
+    margin-bottom: 5px;
+    padding-left: 12px;
+    position: relative;
+  }
+  .card li::before {
+    content: "▸";
+    position: absolute;
+    left: 0;
+    color: #58a6ff;
+  }
+  .hl { color: #f0f6fc; font-weight: 700; }
+  .code {
+    font-family: "Noto Sans Mono CJK SC", monospace;
+    font-size: 12px;
+    background: rgba(88, 166, 255, 0.13);
+    color: #9ecbff;
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  /* Section 2: Algorithms (4 cols) */
+  .algo-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .algo-card {
+    background: rgba(22, 31, 49, 0.92);
+    border: 1px solid #2b3d59;
+    border-left: 4px solid #f2cc60;
+    border-radius: 10px;
+    padding: 13px 15px;
+  }
+  .algo-card.a1 { border-left-color: #a371f7; }
+  .algo-card.a2 { border-left-color: #f2cc60; }
+  .algo-card.a3 { border-left-color: #ffa657; }
+  .algo-card.a4 { border-left-color: #f778ba; }
+  .algo-card h3 {
+    font-size: 15.5px;
+    font-weight: 700;
+    margin-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .algo-card.a1 h3 { color: #d2a8ff; }
+  .algo-card.a2 h3 { color: #f2cc60; }
+  .algo-card.a3 h3 { color: #ffa657; }
+  .algo-card.a4 h3 { color: #f778ba; }
+  .algo-card h3 span {
+    font-size: 11px;
+    color: #8b9bb4;
+    font-weight: 500;
+  }
+  .algo-item {
+    margin-bottom: 7px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #cbd7e6;
+  }
+  .algo-item:last-child { margin-bottom: 0; }
+  .algo-name {
+    color: #ffffff;
+    font-weight: 700;
+    font-family: "Noto Sans Mono CJK SC", "Noto Sans CJK SC", sans-serif;
+  }
+
+  /* Section 3: Learning Roadmap (5 stages) */
+  .road-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 12px;
+  }
+  .stage {
+    background: rgba(18, 28, 44, 0.92);
+    border: 1px solid #264042;
+    border-top: 4px solid #3fb950;
+    border-radius: 10px;
+    padding: 12px 14px;
+    position: relative;
+  }
+  .stage.current {
+    background: rgba(24, 48, 38, 0.65);
+    border-color: #3fb950;
+    box-shadow: 0 0 18px rgba(63, 185, 80, 0.16);
+  }
+  .stage-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 6px;
+  }
+  .stage-num {
+    font-size: 12px;
+    font-weight: 800;
+    color: #56d364;
+    font-family: "Noto Sans Mono CJK SC", monospace;
+  }
+  .stage-time {
+    font-size: 11px;
+    color: #8b9bb4;
+    background: rgba(255,255,255,0.06);
+    padding: 2px 7px;
+    border-radius: 10px;
+  }
+  .stage.current .stage-time {
+    background: #2ea043;
+    color: #ffffff;
+    font-weight: 700;
+  }
+  .stage h3 {
+    font-size: 15px;
+    font-weight: 700;
+    color: #f0f6fc;
+    margin-bottom: 7px;
+  }
+  .stage p {
+    font-size: 12.6px;
+    line-height: 1.55;
+    color: #c2d1e0;
+  }
+  .stage .goal {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed #2e4554;
+    font-size: 12px;
+    color: #7ee787;
+    font-weight: 600;
+  }
+
+  /* Footer */
+  .footer {
+    margin-top: 14px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #6e829c;
+    border-top: 1px solid #1e2d42;
+    padding-top: 8px;
+  }
+</style>
+</head>
+<body>
+
+  <!-- Header -->
+  <div class="header">
+    <div class="header-left">
+      <h1>ROS 2 机器人自主导航与避障全景图</h1>
+      <p>面向 Jetson + 激光雷达 / 深度相机移动机器人的完整软件栈、核心算法体系与分阶段学习路线</p>
+    </div>
+    <div class="header-badge">ROS 2 · Nav2 · SLAM · Costmap · DWB / TEB / MPPI</div>
+  </div>
+
+  <!-- Data Flow Pipeline -->
+  <div class="pipeline-wrap">
+    <div class="pipeline-title">
+      <span>自主导航与实时避障闭环数据流（Navigation &amp; Obstacle Avoidance Pipeline）</span>
+      <span class="bt-note">调度中枢：BehaviorTree.CPP 行为树（任务编排 + 异常脱困 Recovery）</span>
+    </div>
+    <div class="pipeline">
+      <div class="p-node">
+        <div class="p-name">① 传感器感知</div>
+        <div class="p-sub">/scan · /odom · /imu · /points</div>
+      </div>
+      <div class="p-arrow">→</div>
+      <div class="p-node c2">
+        <div class="p-name">② 建图与定位</div>
+        <div class="p-sub">SLAM · AMCL · EKF融合</div>
+      </div>
+      <div class="p-arrow">→</div>
+      <div class="p-node c3">
+        <div class="p-name">③ 代价地图建模</div>
+        <div class="p-sub">Global / Local Costmap2D</div>
+      </div>
+      <div class="p-arrow">→</div>
+      <div class="p-node c4">
+        <div class="p-name">④ 全局路径规划</div>
+        <div class="p-sub">A* · Smac · Theta*</div>
+      </div>
+      <div class="p-arrow">→</div>
+      <div class="p-node c5">
+        <div class="p-name">⑤ 局部避障控制</div>
+        <div class="p-sub">DWB · TEB · MPPI · RPP</div>
+      </div>
+      <div class="p-arrow">→</div>
+      <div class="p-node c6">
+        <div class="p-name">⑥ 底盘运动执行</div>
+        <div class="p-sub">/cmd_vel → 差速/阿克曼/麦轮</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section 1: Software Stack -->
+  <div class="sec-hdr">
+    <span class="sec-tag blue">PART 1</span>
+    <h2>需要用到的核心软件栈与工具</h2>
+    <span class="sec-hint">从仿真开发到 Jetson 真机落地的必备组件</span>
+  </div>
+  <div class="sw-grid">
+    <div class="card">
+      <h3>1. 系统与通信底座</h3>
+      <ul>
+        <li><span class="hl">Ubuntu + ROS 2</span>（Foxy / Humble / Jazzy）核心框架</li>
+        <li><span class="code">TF2</span> 坐标变换树（map→odom→base→laser）</li>
+        <li><span class="code">URDF / Xacro</span> 机器人几何与传感器建模</li>
+        <li><span class="code">DDS</span>（CycloneDDS / FastDDS）节点实时通信</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>2. 导航核心：Nav2</h3>
+      <ul>
+        <li><span class="code">nav2_bt_navigator</span> 行为树任务调度引擎</li>
+        <li><span class="code">nav2_costmap_2d</span> 全局/局部障碍物代价地图</li>
+        <li><span class="code">nav2_planner</span> / <span class="code">nav2_controller</span> 规划与控制</li>
+        <li><span class="code">nav2_amcl</span> 定位 + <span class="code">nav2_map_server</span> 地图服务</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>3. SLAM 与融合定位</h3>
+      <ul>
+        <li>2D 激光：<span class="code">slam_toolbox</span>（推荐）/ Cartographer</li>
+        <li>3D 激光：<span class="code">FAST-LIO2</span> / <span class="code">LIO-SAM</span></li>
+        <li>多传感器融合：<span class="code">robot_localization</span>（EKF/UKF）</li>
+        <li>视觉辅助：ORB-SLAM3 / Isaac ROS Visual SLAM</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>4. 仿真与可视化调试</h3>
+      <ul>
+        <li><span class="hl">Gazebo / Ignition</span> 物理引擎与雷达仿真</li>
+        <li><span class="hl">Isaac Sim</span> 高保真 GPU 仿真（可选）</li>
+        <li><span class="code">RViz2</span> / <span class="hl">Foxglove</span> 地图、点云、路径实时可视化</li>
+        <li><span class="code">rosbag2</span> + <span class="code">rqt</span> 数据录制、离线回放与调参</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>5. 硬件与驱动层</h3>
+      <ul>
+        <li>边缘算力：<span class="hl">Jetson Xavier NX / Orin</span> + JetPack</li>
+        <li>雷达驱动：RPLIDAR / YDLIDAR / Livox ROS2 驱动</li>
+        <li>深度相机：RealSense / Orbbec（补盲低矮/悬空障碍）</li>
+        <li>底盘控制：STM32 / CAN / <span class="code">ros2_control</span> / micro-ROS</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- Section 2: Algorithms -->
+  <div class="sec-hdr">
+    <span class="sec-tag amber">PART 2</span>
+    <h2>核心算法体系（导航与避障原理）</h2>
+    <span class="sec-hint">理解这四大模块，就能搞定 90% 的移动机器人导航问题</span>
+  </div>
+  <div class="algo-grid">
+    <div class="algo-card a1">
+      <h3>① 定位与建图 <span>我在哪 / 地图长啥样</span></h3>
+      <div class="algo-item"><span class="algo-name">图优化 SLAM（slam_toolbox）</span>：激光帧间匹配（Scan Matching）+ 回环检测 + 位姿图后端优化，消除累计漂移。</div>
+      <div class="algo-item"><span class="algo-name">AMCL 粒子滤波定位</span>：在已知地图中撒粒子，按激光观测似然重采样收敛，实时估计机器人位姿。</div>
+      <div class="algo-item"><span class="algo-name">EKF / UKF 传感器融合</span>：融合轮式里程计与 IMU 角速度/加速度，抑制打滑导致的航向漂移。</div>
+      <div class="algo-item"><span class="algo-name">ICP / NDT 点云配准</span>：3D 激光雷达高精度帧间/地图匹配核心算法。</div>
+    </div>
+
+    <div class="algo-card a2">
+      <h3>② 障碍物建模与代价图 <span>哪里不能走</span></h3>
+      <div class="algo-item"><span class="algo-name">Static Layer（静态层）</span>：加载 SLAM 建好的先验栅格地图，标记固定墙体与柱子。</div>
+      <div class="algo-item"><span class="algo-name">Obstacle / Voxel / STVL 层</span>：将实时激光与深度相机点云投影为 2D/3D 动态障碍，并做射线清除（Raytracing）。</div>
+      <div class="algo-item"><span class="algo-name">Inflation Layer（膨胀层）</span>：按机器人内切半径 + 安全裕度向外扩散指数衰减代价值，实现安全贴边绕行。</div>
+      <div class="algo-item"><span class="algo-name">动态障碍跟踪</span>：点云聚类（DBSCAN）+ 卡尔曼滤波预测行人/移动物体轨迹。</div>
+    </div>
+
+    <div class="algo-card a3">
+      <h3>③ 全局路径规划 <span>宏观最优路线</span></h3>
+      <div class="algo-item"><span class="algo-name">Dijkstra / A*（NavFn）</span>：经典栅格搜索，启发函数加速寻路，稳定可靠，适合全向/差速底盘。</div>
+      <div class="algo-item"><span class="algo-name">Theta*</span>：任意角度路径规划，减少栅格锯齿折线，路径更直更自然。</div>
+      <div class="algo-item"><span class="algo-name">Hybrid A* / Smac Planner</span>：考虑最小转弯半径与非完整运动学约束，阿克曼/叉车/大车首选。</div>
+      <div class="algo-item"><span class="algo-name">路径平滑（Smoother）</span>：样条/梯度下降平滑，降低曲率突变，便于底层平稳跟踪。</div>
+    </div>
+
+    <div class="algo-card a4">
+      <h3>④ 局部避障与轨迹控制 <span>实时动态躲障</span></h3>
+      <div class="algo-item"><span class="algo-name">DWA / DWB（动态窗口法）</span>：在速度空间 (v, ω) 采样前向模拟轨迹，综合障碍距离、贴合度与目标朝向打分。</div>
+      <div class="algo-item"><span class="algo-name">TEB（时间弹性带）</span>：非线性优化轨迹与时间间隔，支持倒车、窄通道掉头与动态避障。</div>
+      <div class="algo-item"><span class="algo-name">MPPI（模型预测路径积分）</span>：Nav2 新一代主力控制器，多轨迹并行随机采样优化，避障丝滑抗扰强。</div>
+      <div class="algo-item"><span class="algo-name">Regulated Pure Pursuit + 恢复</span>：纯追踪 + 弯道限速碰撞前瞻；卡死时由行为树触发清图/旋转/后退脱困。</div>
+    </div>
+  </div>
+
+  <!-- Section 3: Learning Roadmap -->
+  <div class="sec-hdr">
+    <span class="sec-tag green">PART 3</span>
+    <h2>推荐学习路线（从入门到真机落地）</h2>
+    <span class="sec-hint">先仿真跑通闭环，再上真机调参，少走弯路</span>
+  </div>
+  <div class="road-grid">
+    <div class="stage">
+      <div class="stage-top">
+        <span class="stage-num">STAGE 01</span>
+        <span class="stage-time">1 ~ 2 周</span>
+      </div>
+      <h3>数学与工程底座</h3>
+      <p>Linux 基础与 Shell、Python + 现代 C++（指针/多线程/CMake）、线性代数（矩阵/特征值）、概率论（贝叶斯/高斯分布）、<span class="hl">刚体坐标变换</span>（欧拉角、四元数、齐次变换矩阵）。</p>
+      <div class="goal">验收：能手算 2D/3D 坐标系变换并编写基础 C++/Python 工程</div>
+    </div>
+
+    <div class="stage current">
+      <div class="stage-top">
+        <span class="stage-num">STAGE 02</span>
+        <span class="stage-time">✓ 已跑通</span>
+      </div>
+      <h3>ROS 2 与 Gazebo 仿真</h3>
+      <p>掌握 Topic / Service / Action / Param / Launch、TF2 坐标树、URDF 机器人建模、Gazebo 激光雷达与差速插件、RViz2 可视化与 <span class="code">rosbag2</span> 录制回放。</p>
+      <div class="goal">验收：在仿真里跑通激光雷达数据与自主建图闭环</div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-top">
+        <span class="stage-num">STAGE 03</span>
+        <span class="stage-time">2 ~ 3 周</span>
+      </div>
+      <h3>SLAM 建图与定位融合</h3>
+      <p>深入 <span class="hl">slam_toolbox</span> 关键参数（分辨率、回环阈值、匹配窗口），上手 <span class="hl">AMCL</span> 已知地图定位，使用 <span class="code">robot_localization</span> 做轮速里程计 + IMU 的 EKF 融合。</p>
+      <div class="goal">验收：加载已建地图后，小车能在任意初始位姿精准重定位</div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-top">
+        <span class="stage-num">STAGE 04</span>
+        <span class="stage-time">2 ~ 4 周</span>
+      </div>
+      <h3>Nav2 导航与避障实战</h3>
+      <p>搭建完整 <span class="hl">Nav2</span> 栈；精调 Global/Local Costmap 膨胀半径与障碍层；对比调优 <span class="hl">DWB / TEB / MPPI</span> 应对静态、窄门与突然出现的动态障碍；定制 Behavior Tree 脱困逻辑。</p>
+      <div class="goal">验收：RViz2 点选任意目标点，自主规划并绕开新增动态障碍</div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-top">
+        <span class="stage-num">STAGE 05</span>
+        <span class="stage-time">持续进阶</span>
+      </div>
+      <h3>Jetson 真机部署与 3D 避障</h3>
+      <p>底盘运动学标定（轮径/轮距/PID）与传感器外参标定；接入深度相机 + <span class="hl">Voxel / STVL</span> 实现 3D 避障（躲桌腿/悬空物）；Jetson 算力/内存/实时性优化与多点巡检业务集成。</p>
+      <div class="goal">验收：真机在真实办公/走廊环境连续稳定自主避障导航</div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>推荐实战切入点：基于当前 Jetson 已建好的 slam_map.yaml，下一步直接接入 ros-foxy-navigation2（Nav2 + AMCL + DWB/Smac）即可在 Gazebo 中跑通自主点对点导航与动态避障！</span>
+    <span>ROS 2 Navigation &amp; Obstacle Avoidance Technical Roadmap</span>
+  </div>
+
+</body>
+</html>

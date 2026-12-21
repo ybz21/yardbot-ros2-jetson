@@ -1,0 +1,226 @@
+<?xml version="1.0" ?>
+<sdf version="1.6">
+  <world name="slam_arena">
+    <physics type="ode">
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+      <real_time_update_rate>250</real_time_update_rate>
+    </physics>
+
+    <scene>
+      <ambient>0.65 0.65 0.65 1</ambient>
+      <background>0.18 0.20 0.24 1</background>
+      <shadows>false</shadows>
+    </scene>
+
+    <gui fullscreen="0">
+      <camera name="user_camera">
+        <pose>0.0 -11.5 11.2 0 0.78 1.5708</pose>
+        <view_controller>orbit</view_controller>
+      </camera>
+    </gui>
+
+    <light name="sun_light" type="directional">
+      <cast_shadows>false</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.85 0.85 0.85 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.3 0.2 -0.9</direction>
+    </light>
+
+    <!-- Ground Plane -->
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>40 40</size>
+            </plane>
+          </geometry>
+          <surface>
+            <friction>
+              <ode>
+                <mu>100</mu>
+                <mu2>50</mu2>
+              </ode>
+            </friction>
+          </surface>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>40 40</size>
+            </plane>
+          </geometry>
+          <material>
+            <ambient>0.78 0.80 0.82 1</ambient>
+            <diffuse>0.78 0.80 0.82 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Arena Walls & Indoor Features (12m x 10m) -->
+    <model name="arena_walls">
+      <static>true</static>
+
+      <!-- North Wall -->
+      <link name="wall_north">
+        <pose>0 5.0 0.6 0 0 0</pose>
+        <collision name="c"><geometry><box><size>12.15 0.15 1.2</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>12.15 0.15 1.2</size></box></geometry>
+          <material><ambient>0.42 0.48 0.56 1</ambient><diffuse>0.42 0.48 0.56 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- South Wall -->
+      <link name="wall_south">
+        <pose>0 -5.0 0.6 0 0 0</pose>
+        <collision name="c"><geometry><box><size>12.15 0.15 1.2</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>12.15 0.15 1.2</size></box></geometry>
+          <material><ambient>0.42 0.48 0.56 1</ambient><diffuse>0.42 0.48 0.56 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- West Wall -->
+      <link name="wall_west">
+        <pose>-6.0 0 0.6 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.15 10.15 1.2</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>0.15 10.15 1.2</size></box></geometry>
+          <material><ambient>0.42 0.48 0.56 1</ambient><diffuse>0.42 0.48 0.56 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- East Wall -->
+      <link name="wall_east">
+        <pose>6.0 0 0.6 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.15 10.15 1.2</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>0.15 10.15 1.2</size></box></geometry>
+          <material><ambient>0.42 0.48 0.56 1</ambient><diffuse>0.42 0.48 0.56 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- Interior Partition: Upper Vertical -->
+      <link name="part_north">
+        <pose>0.0 3.6 0.6 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.15 2.8 1.2</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>0.15 2.8 1.2</size></box></geometry>
+          <material><ambient>0.55 0.62 0.68 1</ambient><diffuse>0.55 0.62 0.68 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- Interior Partition: Lower Vertical -->
+      <link name="part_south">
+        <pose>0.0 -3.6 0.6 0 0 0</pose>
+        <collision name="c"><geometry><box><size>0.15 2.8 1.2</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>0.15 2.8 1.2</size></box></geometry>
+          <material><ambient>0.55 0.62 0.68 1</ambient><diffuse>0.55 0.62 0.68 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- Interior Partition: West Horizontal -->
+      <link name="part_west">
+        <pose>-4.4 0.0 0.6 0 0 0</pose>
+        <collision name="c"><geometry><box><size>3.2 0.15 1.2</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>3.2 0.15 1.2</size></box></geometry>
+          <material><ambient>0.55 0.62 0.68 1</ambient><diffuse>0.55 0.62 0.68 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- Interior Partition: East Horizontal -->
+      <link name="part_east">
+        <pose>4.4 0.0 0.6 0 0 0</pose>
+        <collision name="c"><geometry><box><size>3.2 0.15 1.2</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>3.2 0.15 1.2</size></box></geometry>
+          <material><ambient>0.55 0.62 0.68 1</ambient><diffuse>0.55 0.62 0.68 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- Room Landmarks: 4 Cylindrical Pillars -->
+      <link name="pillar_ne">
+        <pose>2.2 2.8 0.6 0 0 0</pose>
+        <collision name="c"><geometry><cylinder><radius>0.35</radius><length>1.2</length></cylinder></geometry></collision>
+        <visual name="v">
+          <geometry><cylinder><radius>0.35</radius><length>1.2</length></cylinder></geometry>
+          <material><ambient>0.85 0.52 0.18 1</ambient><diffuse>0.85 0.52 0.18 1</diffuse></material>
+        </visual>
+      </link>
+
+      <link name="pillar_nw">
+        <pose>-2.2 2.8 0.6 0 0 0</pose>
+        <collision name="c"><geometry><cylinder><radius>0.35</radius><length>1.2</length></cylinder></geometry></collision>
+        <visual name="v">
+          <geometry><cylinder><radius>0.35</radius><length>1.2</length></cylinder></geometry>
+          <material><ambient>0.85 0.52 0.18 1</ambient><diffuse>0.85 0.52 0.18 1</diffuse></material>
+        </visual>
+      </link>
+
+      <link name="pillar_sw">
+        <pose>-2.2 -2.8 0.6 0 0 0</pose>
+        <collision name="c"><geometry><cylinder><radius>0.35</radius><length>1.2</length></cylinder></geometry></collision>
+        <visual name="v">
+          <geometry><cylinder><radius>0.35</radius><length>1.2</length></cylinder></geometry>
+          <material><ambient>0.85 0.52 0.18 1</ambient><diffuse>0.85 0.52 0.18 1</diffuse></material>
+        </visual>
+      </link>
+
+      <link name="pillar_se">
+        <pose>2.2 -2.8 0.6 0 0 0</pose>
+        <collision name="c"><geometry><cylinder><radius>0.35</radius><length>1.2</length></cylinder></geometry></collision>
+        <visual name="v">
+          <geometry><cylinder><radius>0.35</radius><length>1.2</length></cylinder></geometry>
+          <material><ambient>0.85 0.52 0.18 1</ambient><diffuse>0.85 0.52 0.18 1</diffuse></material>
+        </visual>
+      </link>
+
+      <!-- Room Landmarks: 4 Rectangular Furniture/Crates -->
+      <link name="crate_ne">
+        <pose>4.8 3.6 0.45 0 0 0</pose>
+        <collision name="c"><geometry><box><size>1.0 0.6 0.9</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>1.0 0.6 0.9</size></box></geometry>
+          <material><ambient>0.26 0.62 0.48 1</ambient><diffuse>0.26 0.62 0.48 1</diffuse></material>
+        </visual>
+      </link>
+
+      <link name="crate_nw">
+        <pose>-4.8 3.6 0.45 0 0 0</pose>
+        <collision name="c"><geometry><box><size>1.0 0.6 0.9</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>1.0 0.6 0.9</size></box></geometry>
+          <material><ambient>0.26 0.62 0.48 1</ambient><diffuse>0.26 0.62 0.48 1</diffuse></material>
+        </visual>
+      </link>
+
+      <link name="crate_sw">
+        <pose>-4.8 -3.6 0.45 0 0 0</pose>
+        <collision name="c"><geometry><box><size>1.0 0.6 0.9</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>1.0 0.6 0.9</size></box></geometry>
+          <material><ambient>0.26 0.62 0.48 1</ambient><diffuse>0.26 0.62 0.48 1</diffuse></material>
+        </visual>
+      </link>
+
+      <link name="crate_se">
+        <pose>4.8 -3.6 0.45 0 0 0</pose>
+        <collision name="c"><geometry><box><size>1.0 0.6 0.9</size></box></geometry></collision>
+        <visual name="v">
+          <geometry><box><size>1.0 0.6 0.9</size></box></geometry>
+          <material><ambient>0.26 0.62 0.48 1</ambient><diffuse>0.26 0.62 0.48 1</diffuse></material>
+        </visual>
+      </link>
+
+    </model>
+  </world>
+</sdf>

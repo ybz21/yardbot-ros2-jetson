@@ -1,0 +1,87 @@
+{
+  "samples": 126,
+  "duration_sec": 170.8,
+  "ram_total_mb": 6833,
+  "cpu_avg_pct": {
+    "min": 6.83,
+    "avg": 94.95,
+    "max": 100.0
+  },
+  "ram_used_mb": {
+    "min": 2230,
+    "avg": 3137.92,
+    "max": 3315
+  },
+  "swap_used_mb": {
+    "min": 901,
+    "avg": 901.0,
+    "max": 901
+  },
+  "gpu_pct": {
+    "min": 0,
+    "avg": 0.0,
+    "max": 0
+  },
+  "emc_pct": {
+    "min": 0,
+    "avg": 3.2,
+    "max": 4
+  },
+  "cpu_temp_c": {
+    "min": 35.0,
+    "avg": 37.82,
+    "max": 39.0
+  },
+  "gpu_temp_c": {
+    "min": 35.0,
+    "avg": 36.35,
+    "max": 37.5
+  },
+  "vdd_in_w": {
+    "min": 3.89,
+    "avg": 6.23,
+    "max": 6.51
+  },
+  "vdd_cg_w": {
+    "min": 0.57,
+    "avg": 2.54,
+    "max": 2.7
+  },
+  "vdd_soc_w": {
+    "min": 1.1,
+    "avg": 1.25,
+    "max": 1.31
+  },
+  "processes": {
+    "gzserver": {
+      "cpu_avg_pct": 93.4,
+      "cpu_max_pct": 235.0,
+      "ram_avg_mb": 391.4,
+      "ram_max_mb": 420.1
+    },
+    "gzclient": {
+      "cpu_avg_pct": 117.2,
+      "cpu_max_pct": 240.0,
+      "ram_avg_mb": 345.6,
+      "ram_max_mb": 371.4
+    },
+    "rviz2": {
+      "cpu_avg_pct": 62.9,
+      "cpu_max_pct": 69.4,
+      "ram_avg_mb": 282.5,
+      "ram_max_mb": 312.8
+    },
+    "robot_state_pub": {
+      "cpu_avg_pct": 5.0,
+      "cpu_max_pct": 16.0,
+      "ram_avg_mb": 27.4,
+      "ram_max_mb": 27.7
+    },
+    "ffmpeg": {
+      "cpu_avg_pct": 62.8,
+      "cpu_max_pct": 75.3,
+      "ram_avg_mb": 177.7,
+      "ram_max_mb": 180.7
+    }
+  }
+}

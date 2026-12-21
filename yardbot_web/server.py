@@ -1,0 +1,1177 @@
+#!/usr/bin/env python3
+"""
+YardBot Console — Unified HTTP Web Server + ROS 2 Bridge + Sensor Prober + Nav2 Patrol + Face Enrollment/Greeting.
+Runs on Jetson (default 0.0.0.0:8080). Supports both Simulation (Gazebo) and Physical World (Real Sensors).
+"""
+import base64
+import glob
+import io
+import json
+import math
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import cv2
+import numpy as np
+import yaml
+from PIL import Image as PILImage
+
+import rclpy
+from rclpy.action import ActionClient
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+from cv_bridge import CvBridge
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
+from nav_msgs.msg import OccupancyGrid, Odometry, Path
+from nav2_msgs.action import ComputePathToPose, FollowPath
+from sensor_msgs.msg import Image, LaserScan, Imu
+from std_msgs.msg import String
+
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, 'static')
+WS_DIR = '/home/jetson/ros2_slam_ws'
+MAPS_DIR = os.path.join(WS_DIR, 'maps')
+FACES_DIR = os.path.join(WS_DIR, 'known_faces')
+ROUTES_FILE = os.path.join(WS_DIR, 'saved_routes.json')
+FACES_META_FILE = os.path.join(FACES_DIR, 'faces_meta.json')
+
+os.makedirs(MAPS_DIR, exist_ok=True)
+os.makedirs(FACES_DIR, exist_ok=True)
+
+
+def quat_from_yaw(yaw: float):
+    return (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))
+
+
+def yaw_from_q(q):
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def extract_face_descriptor(bgr_face: np.ndarray) -> np.ndarray:
+    face = cv2.resize(bgr_face, (128, 128), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(face, cv2.COLOR_BGR2GRAY)
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
+    eq = clahe.apply(gray)
+
+    patch = cv2.resize(eq, (16, 16), interpolation=cv2.INTER_AREA).astype(np.float32).flatten()
+    patch -= patch.mean()
+    patch /= (np.linalg.norm(patch) + 1e-6)
+
+    gx = cv2.Sobel(eq, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(eq, cv2.CV_32F, 0, 1, ksize=3)
+    mag, ang = cv2.cartToPolar(gx, gy, angleInDegrees=True)
+    hog_feats = []
+    for r in range(4):
+        for c in range(4):
+            cm = mag[r * 32:(r + 1) * 32, c * 32:(c + 1) * 32]
+            ca = ang[r * 32:(r + 1) * 32, c * 32:(c + 1) * 32] % 180.0
+            hist, _ = np.histogram(ca, bins=8, range=(0.0, 180.0), weights=cm)
+            hist = hist.astype(np.float32)
+            hist /= (np.linalg.norm(hist) + 1e-6)
+            hog_feats.append(hist)
+    hog_vec = np.concatenate(hog_feats)
+    hog_vec /= (np.linalg.norm(hog_vec) + 1e-6)
+
+    ycrcb = cv2.cvtColor(face, cv2.COLOR_BGR2YCrCb)
+    hsv = cv2.cvtColor(face, cv2.COLOR_BGR2HSV)
+    col_vec = np.concatenate([
+        cv2.calcHist([ycrcb], [1], None, [16], [0, 256]).flatten(),
+        cv2.calcHist([ycrcb], [2], None, [16], [0, 256]).flatten(),
+        cv2.calcHist([hsv], [0], None, [16], [0, 180]).flatten(),
+        cv2.calcHist([hsv], [1], None, [16], [0, 256]).flatten(),
+    ]).astype(np.float32)
+    col_vec /= (np.linalg.norm(col_vec) + 1e-6)
+
+    desc = np.concatenate([0.35 * patch, 0.45 * hog_vec, 0.20 * col_vec])
+    desc /= (np.linalg.norm(desc) + 1e-6)
+    return desc
+
+
+class FaceEngine:
+    """Thread-safe local OpenCV face detector & familiar-person gallery."""
+    def __init__(self, faces_dir: str, meta_file: str):
+        self.faces_dir = faces_dir
+        self.meta_file = meta_file
+        self.lock = threading.Lock()
+        self.gallery = []
+        self.threshold = 0.70
+        self.greet_enabled = True
+        self.last_greet_ts = {}
+        self.active_banner = ''
+        self.banner_until = 0.0
+
+        self.detector = None
+        for path in (
+            '/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml',
+            '/usr/share/opencv4/haarcascades/haarcascade_frontalface_alt2.xml',
+        ):
+            if os.path.exists(path):
+                d = cv2.CascadeClassifier(path)
+                if not d.empty():
+                    self.detector = d
+                    break
+
+        self._ensure_default_face()
+        self.reload()
+
+    def _ensure_default_face(self):
+        # Seed default familiar face "老王" if gallery is empty and package asset exists
+        pkg_face = os.path.join(WS_DIR, 'install/courtyard_patrol_bot/share/courtyard_patrol_bot/known_faces/laowang.png')
+        dst = os.path.join(self.faces_dir, 'laowang.png')
+        if not os.path.exists(dst) and os.path.exists(pkg_face):
+            with open(pkg_face, 'rb') as fsrc, open(dst, 'wb') as fdst:
+                fdst.write(fsrc.read())
+        if not os.path.exists(self.meta_file):
+            meta = {}
+            if os.path.exists(dst):
+                meta['laowang'] = {
+                    'key': 'laowang',
+                    'name': '老王',
+                    'en_name': 'LaoWang',
+                    'greeting': '你好，老王！欢迎回家！',
+                    'file': 'laowang.png',
+                    'created_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+                }
+            with open(self.meta_file, 'w', encoding='utf-8') as f:
+                json.dump(meta, f, ensure_ascii=False, indent=2)
+
+    def detect_faces(self, bgr: np.ndarray):
+        if self.detector is None or bgr is None:
+            return []
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        gray = cv2.equalizeHist(gray)
+        faces = self.detector.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(36, 36))
+        return faces if len(faces) > 0 else []
+
+    def reload(self):
+        with self.lock:
+            meta = {}
+            if os.path.exists(self.meta_file):
+                try:
+                    with open(self.meta_file, 'r', encoding='utf-8') as f:
+                        meta = json.load(f)
+                except Exception:
+                    meta = {}
+
+            new_gallery = []
+            for key, info in meta.items():
+                fpath = os.path.join(self.faces_dir, info.get('file', f'{key}.png'))
+                if not os.path.exists(fpath):
+                    continue
+                img = cv2.imread(fpath)
+                if img is None:
+                    continue
+                faces = self.detect_faces(img)
+                if len(faces) > 0:
+                    x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+                    roi = img[y:y + h, x:x + w]
+                else:
+                    H, W = img.shape[:2]
+                    roi = img[int(H * 0.12):int(H * 0.88), int(W * 0.12):int(W * 0.88)]
+                desc = extract_face_descriptor(roi)
+                item = dict(info)
+                item['key'] = key
+                item['desc'] = desc
+                new_gallery.append(item)
+            self.gallery = new_gallery
+
+    def list_faces(self):
+        with self.lock:
+            return [
+                {
+                    'key': p['key'],
+                    'name': p.get('name', p['key']),
+                    'en_name': p.get('en_name', p['key']),
+                    'greeting': p.get('greeting', ''),
+                    'file': p.get('file', ''),
+                    'created_at': p.get('created_at', ''),
+                    'image_url': f"/api/faces/image/{urllib.parse.quote(p.get('file', ''))}",
+                }
+                for p in self.gallery
+            ]
+
+    def enroll(self, name: str, greeting: str, bgr_img: np.ndarray):
+        faces = self.detect_faces(bgr_img)
+        face_detected = len(faces) > 0
+        if face_detected:
+            x, y, w, h = max(faces, key=lambda b: b[2] * b[3])
+            pad = int(0.22 * max(w, h))
+            x0 = max(0, x - pad)
+            y0 = max(0, y - pad)
+            x1 = min(bgr_img.shape[1], x + w + pad)
+            y1 = min(bgr_img.shape[0], y + h + pad)
+            crop = bgr_img[y0:y1, x0:x1]
+        else:
+            crop = bgr_img
+
+        crop = cv2.resize(crop, (384, 384), interpolation=cv2.INTER_AREA)
+        safe_key = re.sub(r'[^a-zA-Z0-9_]+', '', name.encode('ascii', 'ignore').decode('ascii')).lower()
+        if not safe_key:
+            safe_key = f'person_{int(time.time())}'
+        else:
+            safe_key = f'{safe_key}_{int(time.time()) % 10000}'
+        fname = f'{safe_key}.png'
+        fpath = os.path.join(self.faces_dir, fname)
+        cv2.imwrite(fpath, crop)
+
+        with self.lock:
+            meta = {}
+            if os.path.exists(self.meta_file):
+                with open(self.meta_file, 'r', encoding='utf-8') as f:
+                    meta = json.load(f)
+            meta[safe_key] = {
+                'key': safe_key,
+                'name': name,
+                'en_name': re.sub(r'[^a-zA-Z0-9_-]', '', name) or safe_key,
+                'greeting': greeting or f'你好，{name}！欢迎回家！',
+                'file': fname,
+                'created_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+            }
+            with open(self.meta_file, 'w', encoding='utf-8') as f:
+                json.dump(meta, f, ensure_ascii=False, indent=2)
+
+        self.reload()
+        return {'key': safe_key, 'name': name, 'face_detected': face_detected, 'file': fname}
+
+    def delete(self, key: str) -> bool:
+        with self.lock:
+            if not os.path.exists(self.meta_file):
+                return False
+            with open(self.meta_file, 'r', encoding='utf-8') as f:
+                meta = json.load(f)
+            if key not in meta:
+                return False
+            fname = meta[key].get('file', '')
+            del meta[key]
+            with open(self.meta_file, 'w', encoding='utf-8') as f:
+                json.dump(meta, f, ensure_ascii=False, indent=2)
+            fpath = os.path.join(self.faces_dir, fname)
+            if fname and os.path.exists(fpath):
+                os.remove(fpath)
+        self.reload()
+        return True
+
+    def process_frame(self, frame: np.ndarray, event_cb=None):
+        ann = frame.copy()
+        now = time.time()
+        with self.lock:
+            gallery = list(self.gallery)
+            thresh = self.threshold
+            greet_on = self.greet_enabled
+
+        cv2.rectangle(ann, (0, 0), (ann.shape[1], 30), (16, 22, 32), -1)
+        cv2.putText(
+            ann,
+            f'YARDBOT CAM | Gallery: {len(gallery)} | Greet: {"ON" if greet_on else "OFF"} | Thresh: {thresh:.2f}',
+            (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (130, 200, 255), 1, cv2.LINE_AA
+        )
+
+        faces = self.detect_faces(frame)
+        for (x, y, w, h) in faces:
+            roi = frame[y:y + h, x:x + w]
+            desc = extract_face_descriptor(roi)
+            best_score = -1.0
+            best_person = None
+            for p in gallery:
+                sc = float(np.dot(desc, p['desc']))
+                if sc > best_score:
+                    best_score = sc
+                    best_person = p
+
+            if best_person is not None and best_score >= thresh:
+                color = (45, 220, 90)
+                lbl = f"{best_person.get('en_name', best_person['key'])} [FAMILIAR] {best_score*100:.1f}%"
+                cv2.rectangle(ann, (x, y), (x + w, y + h), color, 3)
+                cv2.rectangle(ann, (x, max(32, y - 24)), (x + max(w, 240), y), color, -1)
+                cv2.putText(ann, lbl, (x + 4, max(48, y - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (10, 20, 10), 2, cv2.LINE_AA)
+
+                if greet_on:
+                    self.active_banner = f"GREETING: Hello {best_person.get('en_name', best_person['key'])}! Welcome Home!"
+                    self.banner_until = now + 5.0
+                    last_t = self.last_greet_ts.get(best_person['key'], 0.0)
+                    if now - last_t > 10.0:
+                        self.last_greet_ts[best_person['key']] = now
+                        if event_cb:
+                            event_cb({
+                                'type': 'familiar_greeting',
+                                'level': 'success',
+                                'name': best_person['name'],
+                                'similarity': round(best_score, 3),
+                                'message': f"识别到熟人【{best_person['name']}】(相似度 {best_score*100:.1f}%) -> 主动打招呼：{best_person['greeting']}",
+                                'time': time.strftime('%H:%M:%S'),
+                            })
+            else:
+                color = (30, 145, 255)
+                lbl = f"STRANGER {max(0.0, best_score)*100:.1f}%"
+                cv2.rectangle(ann, (x, y), (x + w, y + h), color, 3)
+                cv2.rectangle(ann, (x, max(32, y - 24)), (x + max(w, 180), y), color, -1)
+                cv2.putText(ann, lbl, (x + 4, max(48, y - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (15, 15, 15), 2, cv2.LINE_AA)
+                last_t = self.last_greet_ts.get('_stranger', 0.0)
+                if now - last_t > 10.0:
+                    self.last_greet_ts['_stranger'] = now
+                    if event_cb:
+                        event_cb({
+                            'type': 'stranger_detected',
+                            'level': 'warn',
+                            'similarity': round(max(0.0, best_score), 3),
+                            'message': f"检测到陌生访客 (最高相似度 {max(0.0, best_score)*100:.1f}% < {thresh*100:.0f}%) -> 保持警戒，不触发熟人问候",
+                            'time': time.strftime('%H:%M:%S'),
+                        })
+
+        if now < self.banner_until and self.active_banner:
+            cv2.rectangle(ann, (0, ann.shape[0] - 42), (ann.shape[1], ann.shape[0]), (25, 130, 55), -1)
+            cv2.putText(ann, self.active_banner, (14, ann.shape[0] - 13), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
+
+        return ann
+
+
+class YardBotBridge(Node):
+    """ROS 2 Bridge Node powering sensor telemetry, live map/scan/camera feeds, teleop, and Nav2 patrol."""
+    def __init__(self, face_engine: FaceEngine):
+        super().__init__('yardbot_web_bridge')
+        self.face_engine = face_engine
+        self.bridge = CvBridge()
+        self.lock = threading.Lock()
+
+        # Sensor freshness trackers (timestamps deque for Hz calculation)
+        self.ts_scan = deque(maxlen=30)
+        self.ts_odom = deque(maxlen=30)
+        self.ts_cam = deque(maxlen=20)
+        self.ts_imu = deque(maxlen=30)
+        self.scan_beams = 0
+        self.cam_res = ''
+
+        # Robot & Map state
+        self.robot_pose = {'x': 0.0, 'y': -3.4, 'yaw': 0.0}
+        self.scan_points = []      # list of [x, y] in map/world frame (downsampled)
+        self.global_plan = []      # list of [x, y] from /plan
+        self.trail = deque(maxlen=400)
+        self.live_map_png = None
+        self.live_map_meta = None
+        self.latest_raw_bgr = None
+        self.latest_ann_jpg = None
+        self.events = deque(maxlen=80)
+
+        # Patrol state
+        self.patrol_running = False
+        self.patrol_cancel = False
+        self.patrol_status = '空闲'
+        self.current_wp_idx = -1
+
+        # Publishers
+        self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        self.init_pose_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
+        self.greet_pub = self.create_publisher(String, '/greeting_event', 10)
+
+        # Nav2 Action Clients
+        self.plan_client = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
+        self.follow_client = ActionClient(self, FollowPath, 'follow_path')
+
+        # Subscriptions
+        map_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+        sensor_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.create_subscription(OccupancyGrid, '/map', self.map_cb, map_qos)
+        self.create_subscription(LaserScan, '/scan', self.scan_cb, sensor_qos)
+        self.create_subscription(Odometry, '/odom', self.odom_cb, 10)
+        self.create_subscription(PoseWithCovarianceStamped, '/amcl_pose', self.amcl_cb, 10)
+        self.create_subscription(Path, '/plan', self.plan_cb, 10)
+        self.create_subscription(Image, '/front_camera/image_raw', self.cam_cb, sensor_qos)
+        self.create_subscription(Image, '/camera/image_raw', self.cam_cb, sensor_qos)
+        self.create_subscription(Imu, '/imu', self.imu_cb, sensor_qos)
+
+        self.add_event({'type': 'system', 'level': 'info', 'message': 'YardBot Web ROS 2 桥接节点已启动', 'time': time.strftime('%H:%M:%S')})
+
+    def add_event(self, evt: dict):
+        with self.lock:
+            self.events.appendleft(evt)
+        if evt.get('type') in ('familiar_greeting', 'stranger_detected'):
+            m = String()
+            m.data = json.dumps(evt, ensure_ascii=False)
+            self.greet_pub.publish(m)
+
+    def _hz(self, dq):
+        now = time.time()
+        recent = [t for t in dq if now - t < 3.0]
+        if len(recent) < 2:
+            return 0.0
+        dt = recent[-1] - recent[0]
+        return round((len(recent) - 1) / max(dt, 0.05), 1)
+
+    def map_cb(self, msg: OccupancyGrid):
+        w, h = msg.info.width, msg.info.height
+        if w == 0 or h == 0:
+            return
+        arr = np.array(msg.data, dtype=np.int16).reshape((h, w))
+        # Flip vertically so row 0 is North (top) matching PGM convention
+        arr = np.flipud(arr)
+        rgb = np.full((h, w, 3), (120, 134, 148), dtype=np.uint8)
+        rgb[arr == 0] = (242, 245, 248)
+        rgb[arr >= 50] = (20, 26, 36)
+        buf = io.BytesIO()
+        PILImage.fromarray(rgb).save(buf, format='PNG')
+        with self.lock:
+            self.live_map_png = buf.getvalue()
+            self.live_map_meta = {
+                'width': w,
+                'height': h,
+                'resolution': float(msg.info.resolution),
+                'origin': [float(msg.info.origin.position.x), float(msg.info.origin.position.y), 0.0],
+            }
+
+    def scan_cb(self, msg: LaserScan):
+        now = time.time()
+        self.ts_scan.append(now)
+        self.scan_beams = len(msg.ranges)
+        with self.lock:
+            rx, ry, ryaw = self.robot_pose['x'], self.robot_pose['y'], self.robot_pose['yaw']
+        pts = []
+        step = max(1, len(msg.ranges) // 90)
+        for i in range(0, len(msg.ranges), step):
+            r = msg.ranges[i]
+            if math.isfinite(r) and msg.range_min <= r <= msg.range_max:
+                a = ryaw + msg.angle_min + i * msg.angle_increment
+                pts.append([round(rx + r * math.cos(a), 2), round(ry + r * math.sin(a), 2)])
+        with self.lock:
+            self.scan_points = pts
+
+    def odom_cb(self, msg: Odometry):
+        self.ts_odom.append(time.time())
+        p = msg.pose.pose.position
+        yaw = yaw_from_q(msg.pose.pose.orientation)
+        with self.lock:
+            self.robot_pose = {'x': round(p.x, 3), 'y': round(p.y, 3), 'yaw': round(yaw, 3)}
+            if not self.trail or math.hypot(p.x - self.trail[-1][0], p.y - self.trail[-1][1]) > 0.18:
+                self.trail.append([round(p.x, 2), round(p.y, 2)])
+
+    def amcl_cb(self, msg: PoseWithCovarianceStamped):
+        p = msg.pose.pose.position
+        yaw = yaw_from_q(msg.pose.pose.orientation)
+        with self.lock:
+            self.robot_pose = {'x': round(p.x, 3), 'y': round(p.y, 3), 'yaw': round(yaw, 3)}
+
+    def plan_cb(self, msg: Path):
+        pts = [[round(ps.pose.position.x, 2), round(ps.pose.position.y, 2)] for ps in msg.poses[::max(1, len(msg.poses) // 80)]]
+        with self.lock:
+            self.global_plan = pts
+
+    def imu_cb(self, msg: Imu):
+        self.ts_imu.append(time.time())
+
+    def cam_cb(self, msg: Image):
+        self.ts_cam.append(time.time())
+        try:
+            bgr = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+        except Exception:
+            return
+        self.cam_res = f'{bgr.shape[1]}x{bgr.shape[0]}'
+        ann = self.face_engine.process_frame(bgr, event_cb=self.add_event)
+        ok, jpg = cv2.imencode('.jpg', ann, [int(cv2.IMWRITE_JPEG_QUALITY), 78])
+        with self.lock:
+            self.latest_raw_bgr = bgr
+            if ok:
+                self.latest_ann_jpg = jpg.tobytes()
+
+    def send_teleop(self, vx: float, wz: float):
+        msg = Twist()
+        msg.linear.x = float(vx)
+        msg.angular.z = float(wz)
+        self.cmd_pub.publish(msg)
+
+    def publish_initial_pose(self, x: float, y: float, yaw: float = 0.0):
+        msg = PoseWithCovarianceStamped()
+        msg.header.frame_id = 'map'
+        msg.header.stamp.sec = 0
+        msg.header.stamp.nanosec = 0
+        msg.pose.pose.position.x = x
+        msg.pose.pose.position.y = y
+        _, _, qz, qw = quat_from_yaw(yaw)
+        msg.pose.pose.orientation.z = qz
+        msg.pose.pose.orientation.w = qw
+        msg.pose.covariance[0] = 0.15
+        msg.pose.covariance[7] = 0.15
+        msg.pose.covariance[35] = 0.08
+        self.init_pose_pub.publish(msg)
+
+    def probe_sensors(self, mode: str):
+        scan_hz = self._hz(self.ts_scan)
+        odom_hz = self._hz(self.ts_odom)
+        cam_hz = self._hz(self.ts_cam)
+        imu_hz = self._hz(self.ts_imu)
+
+        # Physical hardware device checks
+        lidar_devs = sorted(glob.glob('/dev/ttyUSB*') + glob.glob('/dev/ttyACM*') + glob.glob('/dev/rplidar*') + glob.glob('/dev/ydlidar*'))
+        cam_devs = sorted(glob.glob('/dev/video*'))
+        serial_devs = sorted(glob.glob('/dev/ttyTHS*'))
+        has_can = os.path.exists('/sys/class/net/can0')
+        nav2_ready = self.plan_client.server_is_ready() and self.follow_client.server_is_ready()
+
+        if mode == 'sim':
+            sensors = [
+                {
+                    'id': 'lidar', 'name': '2D 激光雷达 (/scan)',
+                    'ok': scan_hz > 0,
+                    'detail': f'仿真在线 · {scan_hz} Hz · {self.scan_beams} 线' if scan_hz > 0 else '未检测到 /scan（请先启动建图或导航仿真）',
+                },
+                {
+                    'id': 'camera', 'name': '前置 RGB 相机',
+                    'ok': cam_hz > 0,
+                    'detail': f'仿真在线 · {cam_hz} Hz · {self.cam_res}' if cam_hz > 0 else '未检测到相机流（导航模式下自动拉起）',
+                },
+                {
+                    'id': 'odom', 'name': '差速底盘里程计 (/odom)',
+                    'ok': odom_hz > 0,
+                    'detail': f'仿真在线 · {odom_hz} Hz' if odom_hz > 0 else '未检测到 /odom',
+                },
+                {
+                    'id': 'nav2', 'name': 'Nav2 规划与避障引擎',
+                    'ok': nav2_ready,
+                    'detail': 'A* + DWB Action 服务就绪' if nav2_ready else '待机（进入导航页启动 Nav2）',
+                },
+            ]
+        else:
+            sensors = [
+                {
+                    'id': 'lidar', 'name': '物理激光雷达 (USB/串口)',
+                    'ok': scan_hz > 0 or len(lidar_devs) > 0,
+                    'detail': (f'话题在线 {scan_hz} Hz' if scan_hz > 0 else f'发现设备 {", ".join(lidar_devs[:2])}，待启动驱动') if (scan_hz > 0 or lidar_devs) else '未探测到 /dev/ttyUSB* 或 /scan 雷达数据',
+                },
+                {
+                    'id': 'camera', 'name': '物理相机 (/dev/video*)',
+                    'ok': cam_hz > 0 or len(cam_devs) > 0,
+                    'detail': (f'图像流在线 {cam_hz} Hz ({self.cam_res})' if cam_hz > 0 else f'发现设备 {", ".join(cam_devs[:2])}') if (cam_hz > 0 or cam_devs) else '未探测到 /dev/video* 摄像头设备',
+                },
+                {
+                    'id': 'odom', 'name': '物理底盘 (CAN / 串口 / /odom)',
+                    'ok': odom_hz > 0 or has_can or len(serial_devs) > 0,
+                    'detail': f'/odom 在线 {odom_hz} Hz' if odom_hz > 0 else (f'硬件接口: {"can0 " if has_can else ""}{",".join(serial_devs[:2])}（待接底盘驱动）' if (has_can or serial_devs) else '未探测到底盘 /odom 或 CAN 设备'),
+                },
+                {
+                    'id': 'imu', 'name': 'IMU 惯导 (/imu)',
+                    'ok': imu_hz > 0,
+                    'detail': f'在线 {imu_hz} Hz' if imu_hz > 0 else '可选传感器未接入（仅使用轮速里程计）',
+                },
+            ]
+        return sensors
+
+    def start_patrol_thread(self, waypoints: list, loop_patrol: bool = False):
+        if self.patrol_running:
+            return False, '巡逻任务正在运行中'
+        if not waypoints:
+            return False, '请先在地图上划定至少 1 个巡逻航点'
+        self.patrol_cancel = False
+        self.patrol_running = True
+        t = threading.Thread(target=self._patrol_worker, args=(waypoints, loop_patrol), daemon=True)
+        t.start()
+        return True, f'已启动 Nav2 路线巡逻（共 {len(waypoints)} 个航点）'
+
+    def stop_patrol(self):
+        self.patrol_cancel = True
+        self.patrol_status = '已紧急停止'
+        self.send_teleop(0.0, 0.0)
+        self.add_event({'type': 'patrol', 'level': 'warn', 'message': '已触发急停，停止当前巡逻并归零速度', 'time': time.strftime('%H:%M:%S')})
+
+    def _patrol_worker(self, waypoints, loop_patrol):
+        try:
+            self.patrol_status = '等待 Nav2 服务就绪...'
+            t_wait = time.time() + 25.0
+            while not self.patrol_cancel and time.time() < t_wait:
+                if self.plan_client.server_is_ready() and self.follow_client.server_is_ready():
+                    break
+                time.sleep(0.5)
+
+            if not (self.plan_client.server_is_ready() and self.follow_client.server_is_ready()):
+                self.patrol_status = 'Nav2 服务未就绪，请先启动导航系统'
+                self.add_event({'type': 'patrol', 'level': 'error', 'message': self.patrol_status, 'time': time.strftime('%H:%M:%S')})
+                return
+
+            # Seed AMCL initial pose from current pose
+            with self.lock:
+                ix, iy, iyaw = self.robot_pose['x'], self.robot_pose['y'], self.robot_pose['yaw']
+                self.trail.clear()
+            for _ in range(2):
+                self.publish_initial_pose(ix, iy, iyaw)
+                time.sleep(0.6)
+
+            self.add_event({'type': 'patrol', 'level': 'info', 'message': f'开始按划定路线巡逻（{len(waypoints)} 个航点，Nav2 A* + DWB 实时避障）', 'time': time.strftime('%H:%M:%S')})
+
+            while not self.patrol_cancel:
+                for idx, wp in enumerate(waypoints):
+                    if self.patrol_cancel:
+                        break
+                    self.current_wp_idx = idx
+                    tx = float(wp['x'])
+                    ty = float(wp['y'])
+                    tyaw = float(wp.get('yaw', 0.0))
+                    pause_s = float(wp.get('pause', 1.5))
+                    wname = wp.get('name', f'航点 {idx + 1}')
+                    self.patrol_status = f'巡逻中 [{idx + 1}/{len(waypoints)}] → {wname} ({tx:.2f}, {ty:.2f})'
+                    self.add_event({'type': 'patrol', 'level': 'info', 'message': f'Nav2 规划前往 {wname} ({tx:.2f}, {ty:.2f})', 'time': time.strftime('%H:%M:%S')})
+
+                    self._nav_single_wp(tx, ty, tyaw, wname)
+
+                    t_end = time.time() + pause_s
+                    while not self.patrol_cancel and time.time() < t_end:
+                        time.sleep(0.15)
+
+                if not loop_patrol:
+                    break
+
+            if not self.patrol_cancel:
+                self.patrol_status = '巡逻任务已完成'
+                self.add_event({'type': 'patrol', 'level': 'success', 'message': '划定路线巡逻与避障任务全部完成！', 'time': time.strftime('%H:%M:%S')})
+        finally:
+            self.patrol_running = False
+            self.current_wp_idx = -1
+            self.send_teleop(0.0, 0.0)
+
+    def _nav_single_wp(self, x: float, y: float, yaw: float, label: str):
+        for attempt in range(1, 3):
+            if self.patrol_cancel:
+                return
+            pgoal = ComputePathToPose.Goal()
+            pgoal.planner_id = 'GridBased'
+            pgoal.pose.header.frame_id = 'map'
+            pgoal.pose.header.stamp.sec = 0
+            pgoal.pose.header.stamp.nanosec = 0
+            pgoal.pose.pose.position.x = x
+            pgoal.pose.pose.position.y = y
+            _, _, qz, qw = quat_from_yaw(yaw)
+            pgoal.pose.pose.orientation.z = qz
+            pgoal.pose.pose.orientation.w = qw
+
+            pfut = self.plan_client.send_goal_async(pgoal)
+            t0 = time.time()
+            while not pfut.done() and time.time() - t0 < 8.0 and not self.patrol_cancel:
+                time.sleep(0.05)
+            if not pfut.done() or not pfut.result() or not pfut.result().accepted:
+                time.sleep(1.0)
+                continue
+            prfut = pfut.result().get_result_async()
+            t0 = time.time()
+            while not prfut.done() and time.time() - t0 < 10.0 and not self.patrol_cancel:
+                time.sleep(0.05)
+            if not prfut.done() or not prfut.result() or len(prfut.result().result.path.poses) == 0:
+                time.sleep(1.0)
+                continue
+
+            path = prfut.result().result.path
+            fgoal = FollowPath.Goal()
+            fgoal.path = path
+            fgoal.controller_id = 'FollowPath'
+            ffut = self.follow_client.send_goal_async(fgoal)
+            t0 = time.time()
+            while not ffut.done() and time.time() - t0 < 8.0 and not self.patrol_cancel:
+                time.sleep(0.05)
+            if not ffut.done() or not ffut.result() or not ffut.result().accepted:
+                continue
+            gh = ffut.result()
+            frfut = gh.get_result_async()
+            t0 = time.time()
+            while not frfut.done() and time.time() - t0 < 40.0:
+                if self.patrol_cancel:
+                    gh.cancel_goal_async()
+                    return
+                time.sleep(0.1)
+            if not frfut.done():
+                gh.cancel_goal_async()
+                continue
+            with self.lock:
+                dist = math.hypot(self.robot_pose['x'] - x, self.robot_pose['y'] - y)
+            if frfut.result().status == 4 or dist < 0.48:
+                self.add_event({'type': 'patrol', 'level': 'success', 'message': f'到达 {label} (误差 {dist:.2f}m)', 'time': time.strftime('%H:%M:%S')})
+                return
+
+
+class ProcessController:
+    """Manages ROS 2 background stacks (Mapping / Nav2 Navigation / Virtual Display for Gazebo camera)."""
+    def __init__(self, bridge: YardBotBridge):
+        self.bridge = bridge
+        self.lock = threading.Lock()
+        self.mode = 'sim'             # 'sim' or 'real'
+        self.active_stack = 'idle'    # 'idle' | 'mapping' | 'navigation'
+        self.active_map = 'courtyard_map'
+        self.procs = []
+        self.xvfb_proc = None
+
+    def _ensure_xvfb(self):
+        if self.xvfb_proc is None or self.xvfb_proc.poll() is not None:
+            self.xvfb_proc = subprocess.Popen(
+                ['Xvfb', ':98', '-screen', '0', '640x480x24', '+extension', 'GLX', '+render', '-noreset'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+            time.sleep(1.0)
+
+    def stop_all(self):
+        with self.lock:
+            self.bridge.stop_patrol()
+            for p in self.procs:
+                try:
+                    os.killpg(os.getpgid(p.pid), signal.SIGINT)
+                except Exception:
+                    pass
+            time.sleep(1.2)
+            for p in self.procs:
+                try:
+                    if p.poll() is None:
+                        os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                except Exception:
+                    pass
+            self.procs = []
+            subprocess.run(
+                ['bash', '-c', 'killall -9 gzserver gzclient async_slam_toolbox_node map_server amcl planner_server controller_server recoveries_server bt_navigator lifecycle_manager robot_state_publisher yard_mapper_driver face_greeter 2>/dev/null || true'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+            self.active_stack = 'idle'
+            self.bridge.add_event({'type': 'system', 'level': 'info', 'message': '已停止当前 ROS 2 任务栈', 'time': time.strftime('%H:%M:%S')})
+
+    def _spawn(self, cmd: str, use_xvfb: bool = False):
+        env = os.environ.copy()
+        env['PYTHONNOUSERSITE'] = '1'
+        if use_xvfb:
+            self._ensure_xvfb()
+            env['DISPLAY'] = ':98'
+            env['LIBGL_ALWAYS_SOFTWARE'] = '1'
+        full_cmd = f'source /opt/ros/foxy/setup.bash && source {WS_DIR}/install/setup.bash && {cmd}'
+        p = subprocess.Popen(
+            ['bash', '-c', full_cmd],
+            env=env,
+            preexec_fn=os.setsid,
+            stdout=open('/tmp/yardbot_stack.log', 'a'),
+            stderr=subprocess.STDOUT,
+        )
+        self.procs.append(p)
+        return p
+
+    def start_mapping(self, auto_drive: bool = True):
+        self.stop_all()
+        with self.lock:
+            with self.bridge.lock:
+                self.bridge.trail.clear()
+                self.bridge.live_map_png = None
+            if self.mode == 'sim':
+                drv = 'true' if auto_drive else 'false'
+                self._spawn(f'ros2 launch courtyard_patrol_bot yard_mapping.launch.py gui:=false driver:={drv}', use_xvfb=True)
+                msg = f'仿真建图已启动（Gazebo 院子 + slam_toolbox，{"自动巡航扫描" if auto_drive else "手动遥控模式"}）'
+            else:
+                slam_cfg = os.path.join(WS_DIR, 'install/courtyard_patrol_bot/share/courtyard_patrol_bot/config/slam_params.yaml')
+                self._spawn(f'ros2 run slam_toolbox async_slam_toolbox_node --ros-args --params-file {slam_cfg} -p use_sim_time:=false', use_xvfb=False)
+                msg = '物理世界建图已启动（slam_toolbox 等待真机 /scan 与 /odom 数据）'
+            self.active_stack = 'mapping'
+            self.bridge.add_event({'type': 'mapping', 'level': 'success', 'message': msg, 'time': time.strftime('%H:%M:%S')})
+            return True, msg
+
+    def save_map(self, name: str):
+        safe = re.sub(r'[^a-zA-Z0-9_-]+', '_', name.strip()) or f'yard_map_{int(time.time())}'
+        target = os.path.join(MAPS_DIR, safe)
+        cmd = f'source /opt/ros/foxy/setup.bash && PYTHONNOUSERSITE=1 timeout 15 ros2 run nav2_map_server map_saver_cli -f {target} --ros-args -p save_map_timeout:=10000'
+        res = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True)
+        if os.path.exists(target + '.pgm') and os.path.exists(target + '.yaml'):
+            self.active_map = safe
+            self.bridge.add_event({'type': 'mapping', 'level': 'success', 'message': f'地图已保存：{safe}.pgm / .yaml', 'time': time.strftime('%H:%M:%S')})
+            return True, f'地图 {safe} 保存成功', safe
+        return False, f'保存失败（请确认 /map 话题有数据）：{(res.stderr or res.stdout)[-180:]}', safe
+
+    def start_navigation(self, map_name: str):
+        map_yaml = os.path.join(MAPS_DIR, f'{map_name}.yaml')
+        if not os.path.exists(map_yaml):
+            return False, f'地图文件不存在：{map_name}.yaml'
+        self.stop_all()
+        with self.lock:
+            self.active_map = map_name
+            with self.bridge.lock:
+                self.bridge.trail.clear()
+            if self.mode == 'sim':
+                # Note: face recognition runs natively inside YardBotBridge so we disable duplicate face_greeter
+                self._spawn(
+                    f'ros2 launch courtyard_patrol_bot yard_patrol.launch.py gui:=false rviz:=false patrol:=false map:={map_yaml}',
+                    use_xvfb=True
+                )
+                msg = f'仿真导航系统已启动（Gazebo 院子 + Nav2 + 相机人脸比对，地图：{map_name}）'
+            else:
+                nav_cfg = os.path.join(WS_DIR, 'install/courtyard_patrol_bot/share/courtyard_patrol_bot/config/nav2_params.yaml')
+                self._spawn(
+                    f'ros2 launch nav2_bringup bringup_launch.py map:={map_yaml} use_sim_time:=False params_file:={nav_cfg} autostart:=True',
+                    use_xvfb=False
+                )
+                msg = f'物理世界 Nav2 导航已启动（地图：{map_name}，等待真机雷达/里程计/相机）'
+            self.active_stack = 'navigation'
+            self.bridge.add_event({'type': 'navigation', 'level': 'success', 'message': msg, 'time': time.strftime('%H:%M:%S')})
+            return True, msg
+
+
+def get_jetson_sysinfo():
+    """Fast lightweight Jetson CPU/RAM/Temp telemetry without spawning tegrastats."""
+    info = {'ram_used_mb': 0, 'ram_total_mb': 6833, 'cpu_temp_c': 0.0, 'load1': 0.0}
+    try:
+        with open('/proc/meminfo') as f:
+            mem = {}
+            for line in f:
+                k, v = line.split(':', 1)
+                mem[k.strip()] = int(v.strip().split()[0])
+            tot = mem.get('MemTotal', 0) // 1024
+            avail = mem.get('MemAvailable', 0) // 1024
+            info['ram_total_mb'] = tot
+            info['ram_used_mb'] = max(0, tot - avail)
+    except Exception:
+        pass
+    try:
+        info['load1'] = round(os.getloadavg()[0], 2)
+    except Exception:
+        pass
+    try:
+        for z in glob.glob('/sys/devices/virtual/thermal/thermal_zone*/temp'):
+            t = int(open(z).read().strip()) / 1000.0
+            if 15.0 < t < 95.0:
+                info['cpu_temp_c'] = round(t, 1)
+                break
+    except Exception:
+        pass
+    return info
+
+
+def list_saved_maps():
+    maps = []
+    for ypath in sorted(glob.glob(os.path.join(MAPS_DIR, '*.yaml'))):
+        name = os.path.splitext(os.path.basename(ypath))[0]
+        try:
+            with open(ypath) as f:
+                meta = yaml.safe_load(f)
+            pgm = meta.get('image', f'{name}.pgm')
+            if not os.path.isabs(pgm):
+                pgm = os.path.join(MAPS_DIR, pgm)
+            w, h = 0, 0
+            if os.path.exists(pgm):
+                with PILImage.open(pgm) as im:
+                    w, h = im.size
+            maps.append({
+                'name': name,
+                'width': w,
+                'height': h,
+                'resolution': float(meta.get('resolution', 0.05)),
+                'origin': meta.get('origin', [0.0, 0.0, 0.0]),
+                'png_url': f'/api/maps/{urllib.parse.quote(name)}.png',
+            })
+        except Exception:
+            pass
+    return maps
+
+
+def render_map_png(name: str):
+    ypath = os.path.join(MAPS_DIR, f'{name}.yaml')
+    if not os.path.exists(ypath):
+        return None
+    with open(ypath) as f:
+        meta = yaml.safe_load(f)
+    pgm = meta.get('image', f'{name}.pgm')
+    if not os.path.isabs(pgm):
+        pgm = os.path.join(MAPS_DIR, pgm)
+    if not os.path.exists(pgm):
+        return None
+    raw = PILImage.open(pgm).convert('L')
+    arr = np.array(raw)
+    rgb = np.full((arr.shape[0], arr.shape[1], 3), (120, 134, 148), dtype=np.uint8)
+    rgb[arr > 220] = (242, 245, 248)
+    rgb[arr < 100] = (20, 26, 36)
+    buf = io.BytesIO()
+    PILImage.fromarray(rgb).save(buf, format='PNG')
+    return buf.getvalue()
+
+
+def make_placeholder_jpeg(text: str = 'Waiting for Robot Camera Stream...'):
+    img = np.full((360, 480, 3), (20, 26, 38), dtype=np.uint8)
+    cv2.putText(img, text, (40, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (140, 165, 195), 2, cv2.LINE_AA)
+    _, jpg = cv2.imencode('.jpg', img)
+    return jpg.tobytes()
+
+
+# Globals initialized in main()
+FACE_ENGINE = None
+ROS_BRIDGE = None
+PROC_CTRL = None
+
+
+class YardBotHTTPHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass  # keep console clean
+
+    def _send_json(self, obj, code=200):
+        data = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-cache')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _send_bytes(self, data: bytes, ctype: str, code=200):
+        self.send_response(code)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-cache')
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _read_json(self):
+        n = int(self.headers.get('Content-Length', '0'))
+        if n <= 0:
+            return {}
+        return json.loads(self.rfile.read(n).decode('utf-8'))
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        # Static frontend
+        if path in ('/', '/index.html'):
+            return self._serve_static('index.html', 'text/html; charset=utf-8')
+        if path.startswith('/static/'):
+            fname = os.path.basename(path)
+            ctype = 'application/javascript; charset=utf-8' if fname.endswith('.js') else 'text/css; charset=utf-8'
+            return self._serve_static(fname, ctype)
+
+        # APIs
+        if path == '/api/state':
+            with ROS_BRIDGE.lock:
+                pose = dict(ROS_BRIDGE.robot_pose)
+                scan = list(ROS_BRIDGE.scan_points)
+                plan = list(ROS_BRIDGE.global_plan)
+                trail = list(ROS_BRIDGE.trail)
+                live_meta = ROS_BRIDGE.live_map_meta
+                evts = list(ROS_BRIDGE.events)[:25]
+            return self._send_json({
+                'mode': PROC_CTRL.mode,
+                'active_stack': PROC_CTRL.active_stack,
+                'active_map': PROC_CTRL.active_map,
+                'patrol_running': ROS_BRIDGE.patrol_running,
+                'patrol_status': ROS_BRIDGE.patrol_status,
+                'current_wp_idx': ROS_BRIDGE.current_wp_idx,
+                'greet_enabled': FACE_ENGINE.greet_enabled,
+                'match_threshold': FACE_ENGINE.threshold,
+                'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode),
+                'sys': get_jetson_sysinfo(),
+                'robot_pose': pose,
+                'scan_points': scan,
+                'global_plan': plan,
+                'trail': trail,
+                'live_map_meta': live_meta,
+                'events': evts,
+            })
+
+        if path == '/api/sensors':
+            return self._send_json({'mode': PROC_CTRL.mode, 'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode)})
+
+        if path == '/api/maps':
+            return self._send_json({'active_map': PROC_CTRL.active_map, 'maps': list_saved_maps()})
+
+        if path == '/api/map/live.png':
+            with ROS_BRIDGE.lock:
+                png = ROS_BRIDGE.live_map_png
+            if png:
+                return self._send_bytes(png, 'image/png')
+            png = render_map_png(PROC_CTRL.active_map)
+            if png:
+                return self._send_bytes(png, 'image/png')
+            return self._send_json({'error': 'no map'}, 404)
+
+        if path.startswith('/api/maps/') and path.endswith('.png'):
+            mname = urllib.parse.unquote(path[len('/api/maps/'):-4])
+            png = render_map_png(mname)
+            if png:
+                return self._send_bytes(png, 'image/png')
+            return self._send_json({'error': 'map not found'}, 404)
+
+        if path == '/api/faces':
+            return self._send_json({'faces': FACE_ENGINE.list_faces(), 'threshold': FACE_ENGINE.threshold, 'greet_enabled': FACE_ENGINE.greet_enabled})
+
+        if path.startswith('/api/faces/image/'):
+            fname = os.path.basename(urllib.parse.unquote(path[len('/api/faces/image/'):]))
+            fpath = os.path.join(FACES_DIR, fname)
+            if os.path.exists(fpath):
+                return self._send_bytes(open(fpath, 'rb').read(), 'image/png')
+            return self._send_json({'error': 'not found'}, 404)
+
+        if path == '/api/routes':
+            if os.path.exists(ROUTES_FILE):
+                try:
+                    return self._send_json(json.load(open(ROUTES_FILE, 'r', encoding='utf-8')))
+                except Exception:
+                    pass
+            return self._send_json({'routes': []})
+
+        if path == '/api/camera/snapshot.jpg':
+            with ROS_BRIDGE.lock:
+                jpg = ROS_BRIDGE.latest_ann_jpg
+            return self._send_bytes(jpg or make_placeholder_jpeg(), 'image/jpeg')
+
+        if path == '/api/stream/camera':
+            self.send_response(200)
+            self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+            self.send_header('Cache-Control', 'no-cache')
+            self.end_headers()
+            placeholder = make_placeholder_jpeg()
+            try:
+                while True:
+                    with ROS_BRIDGE.lock:
+                        jpg = ROS_BRIDGE.latest_ann_jpg or placeholder
+                    self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ' + str(len(jpg)).encode() + b'\r\n\r\n' + jpg + b'\r\n')
+                    self.wfile.flush()
+                    time.sleep(0.16)
+            except Exception:
+                return
+
+        self._send_json({'error': 'not found'}, 404)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        try:
+            body = self._read_json()
+        except Exception as e:
+            return self._send_json({'ok': False, 'error': f'JSON parse error: {e}'}, 400)
+
+        if path == '/api/mode':
+            mode = body.get('mode', 'sim')
+            if mode not in ('sim', 'real'):
+                return self._send_json({'ok': False, 'error': 'mode must be sim or real'}, 400)
+            if mode != PROC_CTRL.mode:
+                PROC_CTRL.stop_all()
+                PROC_CTRL.mode = mode
+                ROS_BRIDGE.add_event({'type': 'system', 'level': 'info', 'message': f'已切换运行模式：{"仿真模式 (Gazebo)" if mode == "sim" else "物理世界 (真机传感器)"}', 'time': time.strftime('%H:%M:%S')})
+            return self._send_json({'ok': True, 'mode': PROC_CTRL.mode, 'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode)})
+
+        if path == '/api/stack/stop':
+            PROC_CTRL.stop_all()
+            return self._send_json({'ok': True, 'message': '已停止所有任务栈'})
+
+        if path == '/api/mapping/start':
+            ok, msg = PROC_CTRL.start_mapping(auto_drive=bool(body.get('auto_drive', True)))
+            return self._send_json({'ok': ok, 'message': msg})
+
+        if path == '/api/mapping/save':
+            ok, msg, saved_name = PROC_CTRL.save_map(body.get('name', 'courtyard_map'))
+            return self._send_json({'ok': ok, 'message': msg, 'name': saved_name})
+
+        if path == '/api/teleop':
+            ROS_BRIDGE.send_teleop(body.get('vx', 0.0), body.get('wz', 0.0))
+            return self._send_json({'ok': True})
+
+        if path == '/api/nav/start':
+            mname = body.get('map', PROC_CTRL.active_map)
+            ok, msg = PROC_CTRL.start_navigation(mname)
+            return self._send_json({'ok': ok, 'message': msg})
+
+        if path == '/api/nav/patrol':
+            if 'greet_enabled' in body:
+                FACE_ENGINE.greet_enabled = bool(body['greet_enabled'])
+            if 'match_threshold' in body:
+                FACE_ENGINE.threshold = float(body['match_threshold'])
+            ok, msg = ROS_BRIDGE.start_patrol_thread(body.get('waypoints', []), loop_patrol=bool(body.get('loop', False)))
+            return self._send_json({'ok': ok, 'message': msg})
+
+        if path == '/api/nav/stop':
+            ROS_BRIDGE.stop_patrol()
+            return self._send_json({'ok': True, 'message': '已急停'})
+
+        if path == '/api/routes/save':
+            with open(ROUTES_FILE, 'w', encoding='utf-8') as f:
+                json.dump({'routes': body.get('routes', [])}, f, ensure_ascii=False, indent=2)
+            return self._send_json({'ok': True})
+
+        if path == '/api/faces/config':
+            if 'greet_enabled' in body:
+                FACE_ENGINE.greet_enabled = bool(body['greet_enabled'])
+            if 'match_threshold' in body:
+                FACE_ENGINE.threshold = float(body['match_threshold'])
+            return self._send_json({'ok': True, 'greet_enabled': FACE_ENGINE.greet_enabled, 'threshold': FACE_ENGINE.threshold})
+
+        if path == '/api/faces/enroll':
+            name = (body.get('name') or '').strip()
+            greeting = (body.get('greeting') or '').strip()
+            if not name:
+                return self._send_json({'ok': False, 'error': '请输入姓名'}, 400)
+            source = body.get('source', 'upload')
+            if source == 'camera':
+                with ROS_BRIDGE.lock:
+                    bgr = None if ROS_BRIDGE.latest_raw_bgr is None else ROS_BRIDGE.latest_raw_bgr.copy()
+                if bgr is None:
+                    return self._send_json({'ok': False, 'error': '当前相机无画面，请先启动导航/相机流'}, 400)
+            else:
+                b64 = body.get('image_base64', '')
+                if ',' in b64:
+                    b64 = b64.split(',', 1)[1]
+                try:
+                    raw = base64.b64decode(b64)
+                    arr = np.frombuffer(raw, dtype=np.uint8)
+                    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                except Exception as e:
+                    return self._send_json({'ok': False, 'error': f'图片解码失败: {e}'}, 400)
+                if bgr is None:
+                    return self._send_json({'ok': False, 'error': '无效图片格式'}, 400)
+
+            res = FACE_ENGINE.enroll(name, greeting, bgr)
+            ROS_BRIDGE.add_event({
+                'type': 'face', 'level': 'success',
+                'message': f'已录入熟人人脸【{name}】({"检测到人脸并自动裁剪" if res["face_detected"] else "已按原图入库"})',
+                'time': time.strftime('%H:%M:%S'),
+            })
+            return self._send_json({'ok': True, 'enrolled': res, 'faces': FACE_ENGINE.list_faces()})
+
+        self._send_json({'error': 'not found'}, 404)
+
+    def do_DELETE(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if path.startswith('/api/faces/'):
+            key = urllib.parse.unquote(path[len('/api/faces/'):])
+            ok = FACE_ENGINE.delete(key)
+            if ok:
+                ROS_BRIDGE.add_event({'type': 'face', 'level': 'info', 'message': f'已从熟人底库移除：{key}', 'time': time.strftime('%H:%M:%S')})
+            return self._send_json({'ok': ok, 'faces': FACE_ENGINE.list_faces()})
+        self._send_json({'error': 'not found'}, 404)
+
+    def _serve_static(self, fname: str, ctype: str):
+        fpath = os.path.join(STATIC_DIR, fname)
+        if not os.path.exists(fpath):
+            return self._send_json({'error': 'file not found'}, 404)
+        self._send_bytes(open(fpath, 'rb').read(), ctype)
+
+
+def main():
+    global FACE_ENGINE, ROS_BRIDGE, PROC_CTRL
+    rclpy.init()
+    FACE_ENGINE = FaceEngine(FACES_DIR, FACES_META_FILE)
+    ROS_BRIDGE = YardBotBridge(FACE_ENGINE)
+    PROC_CTRL = ProcessController(ROS_BRIDGE)
+
+    spin_thread = threading.Thread(target=rclpy.spin, args=(ROS_BRIDGE,), daemon=True)
+    spin_thread.start()
+
+    port = int(os.environ.get('YARDBOT_PORT', '8080'))
+    httpd = ThreadingHTTPServer(('0.0.0.0', port), YardBotHTTPHandler)
+    print(f'[YardBot Console] HTTP server listening on http://0.0.0.0:{port}', flush=True)
+
+    def shutdown_handler(sig, frame):
+        PROC_CTRL.stop_all()
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGINT, shutdown_handler)
+    signal.signal(signal.SIGTERM, shutdown_handler)
+
+    try:
+        httpd.serve_forever()
+    finally:
+        ROS_BRIDGE.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()
