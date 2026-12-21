@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YardBot Console — 产品交互原型（建图 · 避障导航 · 人脸打招呼 · 真实硬件接入）</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #0b111c; color: #e6edf3; font-family: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", sans-serif; min-height: 100vh; }
+    .mono { font-family: "Noto Sans Mono CJK SC", monospace; font-size: 12px; color: #8b9bb4; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; padding: 12px 22px; background: #101827; border-bottom: 1px solid #223047; flex-wrap: wrap; gap: 10px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo { width: 40px; height: 40px; border-radius: 10px; background: linear-gradient(135deg, #2f81f7, #3fb950); display: flex; align-items: center; justify-content: center; font-weight: 800; color: #fff; }
+    .brand h1 { font-size: 18px; color: #f0f6fc; }
+    .subtitle { font-size: 12px; color: #8b9bb4; margin-top: 2px; }
+    .proto-tag { background: rgba(242,204,96,0.16); border: 1px solid #f2cc60; color: #f2cc60; font-size: 11px; padding: 2px 8px; border-radius: 10px; margin-left: 8px; vertical-align: middle; }
+    .topbar-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .sys-pill { background: #172133; border: 1px solid #2a3b56; padding: 6px 12px; border-radius: 8px; font-size: 12px; color: #79c0ff; font-family: monospace; }
+    .mode-switch { display: flex; background: #161f2f; border: 1px solid #2b3d59; border-radius: 8px; padding: 2px; }
+    .mode-btn { border: none; background: transparent; color: #8b9bb4; padding: 6px 12px; border-radius: 6px; font-size: 13px; cursor: pointer; font-weight: 600; }
+    .mode-btn.active { background: #2f81f7; color: #fff; }
+    .sensor-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 10px 22px; background: #0e1523; border-bottom: 1px solid #1d2a3f; }
+    .sensor-card { display: flex; align-items: center; gap: 10px; background: #141e30; border: 1px solid #253650; border-radius: 8px; padding: 8px 12px; }
+    .sensor-card.ok { border-left: 4px solid #3fb950; }
+    .sensor-card.err { border-left: 4px solid #f85149; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+    .sensor-card.ok .dot { background: #3fb950; box-shadow: 0 0 8px #3fb950; }
+    .sensor-card.err .dot { background: #f85149; }
+    .s-name { font-size: 13px; font-weight: 700; }
+    .s-detail { font-size: 11.5px; color: #8ea2bd; margin-top: 2px; }
+    .tabs { display: flex; align-items: center; gap: 8px; padding: 10px 22px 0; border-bottom: 1px solid #223047; background: #0d1320; }
+    .tab-btn { border: 1px solid transparent; border-bottom: none; background: transparent; color: #8b9bb4; padding: 10px 18px; font-size: 14px; font-weight: 700; border-radius: 8px 8px 0 0; cursor: pointer; }
+    .tab-btn.active { background: #141e30; color: #58a6ff; border-color: #253650; }
+    .stack-badge { margin-left: auto; margin-bottom: 6px; padding: 4px 12px; border-radius: 12px; font-size: 12px; font-weight: 700; background: #1b283d; color: #56d364; }
+    .tab-panel { display: none; padding: 16px 22px; }
+    .tab-panel.active { display: block; }
+    .grid-main { display: grid; grid-template-columns: 1.45fr 1fr; gap: 16px; }
+    .grid-hw { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .grid-faces { display: grid; grid-template-columns: 420px 1fr; gap: 16px; }
+    .side-col { display: flex; flex-direction: column; gap: 12px; }
+    .panel { background: #131c2c; border: 1px solid #24344d; border-radius: 10px; padding: 14px; }
+    .panel-hdr { display: flex; justify-content: space-between; align-items: center; font-size: 14px; font-weight: 700; color: #79c0ff; padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid #1f2e45; }
+    .slam-status-bar { display: grid; grid-template-columns: 1.8fr 1fr 1fr 0.9fr; gap: 8px; margin-bottom: 10px; }
+    .slam-stat { background: #0d1522; border: 1px solid #22324a; border-radius: 7px; padding: 6px 10px; }
+    .slam-stat .k { font-size: 11px; color: #7f94b0; display: block; }
+    .slam-stat b { font-size: 13px; color: #56d364; font-family: monospace; }
+    .canvas-wrap { background: #151b26; border: 1px solid #23324a; border-radius: 8px; display: flex; justify-content: center; overflow: hidden; }
+    canvas { display: block; max-width: 100%; height: auto; cursor: crosshair; }
+    .canvas-legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; font-size: 12px; color: #9eb0c7; }
+    .dot-lg { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+    .btn { padding: 8px 14px; border-radius: 7px; border: 1px solid transparent; font-size: 13px; font-weight: 700; cursor: pointer; }
+    .btn-primary { background: #2f81f7; color: #fff; }
+    .btn-success { background: #238636; color: #fff; }
+    .btn-danger { background: #da3633; color: #fff; }
+    .btn-outline { background: #1a2538; color: #c9d1d9; border-color: #314666; }
+    .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+    .form-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+    input[type="text"], select { width: 100%; padding: 8px 10px; border-radius: 7px; background: #0d1420; border: 1px solid #2d405c; color: #e6edf3; font-size: 13px; }
+    .hw-list { background: #0c1320; border: 1px solid #22334c; border-radius: 7px; padding: 8px; min-height: 110px; font-size: 12px; display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+    .hw-item { background: #141f32; border-left: 3px solid #3fb950; border-radius: 5px; padding: 6px 8px; line-height: 1.45; }
+    .hw-item.warn { border-left-color: #d29922; }
+    .hw-pill { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #1c283d; color: #8b9bb4; font-weight: 700; }
+    .hw-pill.on { background: #1d4d2c; color: #56d364; }
+    .event-log { max-height: 165px; overflow-y: auto; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+    .evt { padding: 5px 8px; border-radius: 6px; background: #0e1624; border-left: 3px solid #58a6ff; }
+    .evt.ok { border-left-color: #3fb950; color: #aff5b4; }
+    .evt.warn { border-left-color: #d29922; color: #f2cc60; }
+    .faces-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+    .face-card { background: #0e1624; border: 1px solid #263954; border-radius: 10px; padding: 12px; text-align: center; }
+    .face-avatar { width: 84px; height: 84px; border-radius: 50%; margin: 0 auto 8px; background: linear-gradient(135deg, #2f81f7, #56d364); display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 800; color: #fff; }
+    .toast { position: fixed; bottom: 18px; right: 18px; background: #1f2e45; border: 1px solid #58a6ff; color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: none; z-index: 99; }
+    @media (max-width: 1100px) { .grid-main, .grid-hw, .grid-faces { grid-template-columns: 1fr; } .sensor-bar { grid-template-columns: repeat(2, 1fr); } }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">YB</div>
+      <div>
+        <h1>YardBot 院子巡逻机器人控制台 <span class="proto-tag">交互原型 Preview</span></h1>
+        <p class="subtitle">Jetson Xavier NX · ROS 2 · Nav2 避障 · 人脸比对打招呼 · 仿真/真机双模</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <div class="sys-pill" id="sys-pill">RAM 2768/6833MB | CPU 36.8°C | Power 6.2W</div>
+      <div class="mode-switch">
+        <button id="m-sim" class="mode-btn active" onclick="switchMode('sim')">仿真模式 (Gazebo)</button>
+        <button id="m-real" class="mode-btn" onclick="switchMode('real')">物理世界 (真机)</button>
+      </div>
+      <button class="btn btn-outline" onclick="toast('已刷新传感器嗅探状态')">探测传感器</button>
+    </div>
+  </header>
+
+  <section class="sensor-bar" id="sensor-bar"></section>
+
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="mapping" onclick="showTab('mapping')">1. 建图（RViz2 实时视图）</button>
+    <button class="tab-btn" data-tab="nav" onclick="showTab('nav')">2. 导航（划路线 · 避猫绕障 · 打招呼）</button>
+    <button class="tab-btn" data-tab="faces" onclick="showTab('faces')">3. 录入人脸（熟人库）</button>
+    <button class="tab-btn" data-tab="hw" onclick="showTab('hw')">4. 真实硬件接入（嗅探 · 实时相机）</button>
+    <div class="stack-badge" id="stack-badge">实时演示中 · 60fps</div>
+  </nav>
+
+  <!-- TAB 1: MAPPING -->
+  <main id="tab-mapping" class="tab-panel active">
+    <div class="grid-main">
+      <div class="panel">
+        <div class="panel-hdr"><span>RViz2 风格实时建图视口（Live /map + 360° 激光射线）</span><span class="mono" id="map-pose">Pose: (0.00, -3.40)</span></div>
+        <div class="slam-status-bar">
+          <div class="slam-stat"><span class="k">SLAM 状态</span><b id="s-phase">实时建图中（正在扫描院子）</b></div>
+          <div class="slam-stat"><span class="k">已探索面积</span><b id="s-area">0.0 m²</b></div>
+          <div class="slam-stat"><span class="k">实时尺寸</span><b>239 × 199</b></div>
+          <div class="slam-stat"><span class="k">地图更新</span><b id="s-upd">0 帧</b></div>
+        </div>
+        <div class="canvas-wrap"><canvas id="c-map" width="760" height="520"></canvas></div>
+        <div class="canvas-legend">
+          <span><i class="dot-lg" style="background:#e8eef4"></i> 已探索空地</span>
+          <span><i class="dot-lg" style="background:#0e121a;border:1px solid #6e7681"></i> 建图墙体/院树</span>
+          <span><i class="dot-lg" style="background:#262e3a"></i> 未探索区域</span>
+          <span><i class="dot-lg" style="background:#ff4545"></i> 360° 激光射线</span>
+          <span><i class="dot-lg" style="background:#3fb950"></i> 建图轨迹</span>
+        </div>
+      </div>
+      <div class="side-col">
+        <div class="panel">
+          <div class="panel-hdr"><span>建图控制</span></div>
+          <div class="btn-row">
+            <button class="btn btn-primary" onclick="resetMapping()">重新从 0 建图</button>
+            <button class="btn btn-success" onclick="toast('已保存 courtyard_map.pgm / .yaml')">保存地图</button>
+          </div>
+          <p class="mono">观察左侧 RViz2 风格画布：从空白深色 1m 网格开始，随着小车巡航，激光雷达逐步扫出院墙、中央花坛与 4 棵院树轮廓。</p>
+        </div>
+        <div class="panel">
+          <div class="panel-hdr"><span>实时建图状态日志</span></div>
+          <div class="event-log" id="map-log"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- TAB 2: NAVIGATION -->
+  <main id="tab-nav" class="tab-panel">
+    <div class="grid-main">
+      <div class="panel">
+        <div class="panel-hdr"><span>交互巡逻路线画布（点击地图添加航点 · 实时避开 3 只漫步猫咪）</span><span class="mono" id="nav-wp-cnt">7 航点</span></div>
+        <div class="canvas-wrap"><canvas id="c-nav" width="760" height="520"></canvas></div>
+        <div class="canvas-legend">
+          <span><i class="dot-lg" style="background:#58a6ff"></i> 划定路线</span>
+          <span><i class="dot-lg" style="background:#f2cc60"></i> Nav2 A* 规划</span>
+          <span><i class="dot-lg" style="background:#3fb950"></i> 实走绕障轨迹</span>
+          <span><i class="dot-lg" style="background:#f59e0b"></i> 橘猫/三花猫/小黑猫</span>
+          <span><i class="dot-lg" style="background:#d2a8ff"></i> 巡逻车</span>
+        </div>
+      </div>
+      <div class="side-col">
+        <div class="panel">
+          <div class="panel-hdr"><span>巡逻与打招呼控制</span></div>
+          <div class="btn-row">
+            <button class="btn btn-success" onclick="patrolActive=true;toast('已启动 Nav2 避障巡逻与熟人打招呼')">开始按路线巡逻</button>
+            <button class="btn btn-danger" onclick="patrolActive=false;toast('已急停')">紧急停止</button>
+            <button class="btn btn-outline" onclick="navWps=[];updateWpCnt()">清空路线</button>
+            <button class="btn btn-outline" onclick="loadDefaultWps()">恢复预设路线</button>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-hdr"><span>前置相机实时画面（人脸比对 &amp; 打招呼）</span></div>
+          <canvas id="c-cam" width="440" height="230" style="width:100%;border-radius:8px;border:1px solid #263852;"></canvas>
+        </div>
+        <div class="panel">
+          <div class="panel-hdr"><span>实时避障与打招呼事件流</span></div>
+          <div class="event-log" id="nav-log"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- TAB 3: FACES -->
+  <main id="tab-faces" class="tab-panel">
+    <div class="grid-faces">
+      <div class="panel">
+        <div class="panel-hdr"><span>录入新熟人人脸（热更新至比对库）</span></div>
+        <div class="form-row"><input id="f-name" type="text" placeholder="熟人姓名（如：小李、张阿姨）" /></div>
+        <div class="form-row"><input id="f-greet" type="text" placeholder="自定义问候语（如：你好小李，欢迎来院子！）" /></div>
+        <div class="btn-row">
+          <button class="btn btn-primary" onclick="addDemoFace()">模拟上传 / 抓拍录入</button>
+        </div>
+        <p class="mono">真机/仿真部署时支持上传正面照片或从机器人前置相机直接抓拍，后端 OpenCV 自动裁剪人脸并实时生效。</p>
+      </div>
+      <div class="panel">
+        <div class="panel-hdr"><span>已录入熟人底库</span></div>
+        <div class="faces-grid" id="faces-grid"></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- TAB 4: REAL HARDWARE -->
+  <main id="tab-hw" class="tab-panel">
+    <div class="panel" style="margin-bottom:14px;">
+      <div class="panel-hdr">
+        <span>真实硬件接入中心（1. 真实摄像头 · 2. 真实激光雷达 · 3. 真实车身控制）</span>
+        <button class="btn btn-primary" onclick="renderHwSniff(true)">一键嗅探全部硬件设备</button>
+      </div>
+      <p class="mono">接入真实 USB 摄像头、串口激光雷达、CAN/UART 底盘后一键嗅探列出设备与芯片型号，独立启停三路 ROS 2 驱动。</p>
+    </div>
+    <div class="grid-hw">
+      <div class="panel">
+        <div class="panel-hdr"><span>1. 真实摄像头接入（/camera/image_raw）</span><span class="hw-pill on" id="p-cam">运行中</span></div>
+        <div class="hw-list" id="hw-cams"></div>
+        <div class="btn-row">
+          <button class="btn btn-success" onclick="toggleHw('cam', true)">启动摄像头驱动</button>
+          <button class="btn btn-outline" onclick="toggleHw('cam', false)">停止</button>
+        </div>
+        <canvas id="c-hwcam" width="420" height="200" style="width:100%;border-radius:8px;border:1px solid #263852;margin-top:6px;"></canvas>
+      </div>
+      <div class="panel">
+        <div class="panel-hdr"><span>2. 真实激光雷达接入（/scan）</span><span class="hw-pill on" id="p-lidar">运行中</span></div>
+        <div class="hw-list" id="hw-lidars"></div>
+        <div class="form-row">
+          <select><option>思岚 RPLIDAR A1/A2/S2</option><option>YDLIDAR X4/G4</option><option>自定义串口雷达</option></select>
+          <select style="max-width:120px;"><option>115200</option><option>256000</option></select>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-success" onclick="toggleHw('lidar', true)">启动雷达驱动</button>
+          <button class="btn btn-outline" onclick="toggleHw('lidar', false)">停止</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-hdr"><span>3. 真实车身底盘控制（/cmd_vel ↔ /odom）</span><span class="hw-pill on" id="p-chassis">运行中</span></div>
+        <div class="hw-list" id="hw-chassis"></div>
+        <div class="form-row">
+          <select><option>串口 UART 协议 (/dev/ttyTHS0)</option><option>SocketCAN (can0)</option><option>无下位机联调 (bench_mock)</option></select>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-success" onclick="toggleHw('chassis', true)">启动底盘驱动</button>
+          <button class="btn btn-outline" onclick="toggleHw('chassis', false)">停止</button>
+          <button class="btn btn-outline" onclick="toast('已发送点动指令 /cmd_vel vx=0.25')">点动测试</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let mode = 'sim';
+    let patrolActive = true;
+    let mapStep = 0;
+    let mapTrail = [];
+    let navT = 0;
+    let navWps = [];
+    let faces = [
+      { name: '老王', greet: '你好，老王！欢迎回家！', time: '2026-12-21' },
+      { name: '李阿姨', greet: '李阿姨您好，今天天气真好！', time: '2026-12-21' },
+    ];
+    let cats = [
+      { name: '橘猫', color: '#f59e0b', x: 1.4, y: -1.6, vx: 0.03, vy: 0.02 },
+      { name: '三花猫', color: '#f8fafc', x: -1.6, y: 1.8, vx: 0.025, vy: -0.02 },
+      { name: '小黑猫', color: '#94a3b8', x: -1.4, y: -2.0, vx: -0.02, vy: 0.03 },
+    ];
+
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg; el.style.display = 'block';
+      clearTimeout(window._tt); window._tt = setTimeout(() => el.style.display = 'none', 2600);
+    }
+
+    function showTab(t) {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + t));
+    }
+
+    function switchMode(m) {
+      mode = m;
+      document.getElementById('m-sim').classList.toggle('active', m === 'sim');
+      document.getElementById('m-real').classList.toggle('active', m === 'real');
+      renderSensors();
+      toast(m === 'sim' ? '已切换至【仿真模式 (Gazebo)】' : '已切换至【物理世界 (真机传感器)】');
+    }
+
+    function renderSensors() {
+      const list = mode === 'sim' ? [
+        { name: '2D 激光雷达 (/scan)', ok: true, detail: '仿真在线 · 9.6 Hz · 360 线' },
+        { name: '前置 RGB 相机', ok: true, detail: '仿真在线 · 7.8 Hz · 640×480' },
+        { name: '差速底盘里程计 (/odom)', ok: true, detail: '仿真在线 · 27.2 Hz' },
+        { name: 'Nav2 规划与避障引擎', ok: true, detail: 'A* + DWB Action 服务就绪' },
+      ] : [
+        { name: '物理激光雷达 (USB/串口)', ok: true, detail: '/dev/ttyUSB0 [CP210x RPLIDAR] · 10.0 Hz' },
+        { name: '物理相机 (/dev/video0)', ok: true, detail: 'USB HD Camera · 15.0 Hz · 640×480' },
+        { name: '物理底盘 (CAN / UART)', ok: true, detail: '/dev/ttyTHS0 + can0 · /odom 25.0 Hz' },
+        { name: 'IMU 惯导 (/imu)', ok: false, detail: '可选传感器未接入（使用轮速里程计）' },
+      ];
+      document.getElementById('sensor-bar').innerHTML = list.map(s => `
+        <div class="sensor-card ${s.ok ? 'ok' : 'err'}">
+          <span class="dot"></span>
+          <div><div class="s-name">${s.name}</div><div class="s-detail">${s.detail}</div></div>
+        </div>
+      `).join('');
+    }
+
+    function renderHwSniff(notify) {
+      document.getElementById('hw-cams').innerHTML = `
+        <div class="hw-item"><b>/dev/video0</b> — USB 2.0 HD Camera (640×480 / 1280×720)<br/><span class="mono">状态：可用 · V4L2</span></div>
+        <div class="hw-item"><b>/dev/video2</b> — RealSense D435i RGB/Depth (可选)<br/><span class="mono">状态：可用 · 支持 3D 避猫</span></div>
+      `;
+      document.getElementById('hw-lidars').innerHTML = `
+        <div class="hw-item"><b>/dev/ttyUSB0</b> — Silicon Labs CP210x (10c4:ea60) [常见思岚/YDLIDAR]<br/><span class="mono">状态：可读写 · 115200 bps</span></div>
+      `;
+      document.getElementById('hw-chassis').innerHTML = `
+        <div class="hw-item"><b>/dev/ttyTHS0</b> [UART/Serial] — Jetson 板载高速串口<br/><span class="mono">状态：可读写</span></div>
+        <div class="hw-item"><b>can0</b> [SocketCAN] — CAN 总线接口 (500kbps)<br/><span class="mono">状态：已就绪 (UP)</span></div>
+      `;
+      if (notify) toast('硬件嗅探完成：摄像头 2 · 雷达串口 1 · 底盘接口 2');
+    }
+
+    function toggleHw(k, on) {
+      const el = document.getElementById('p-' + k);
+      el.textContent = on ? '运行中' : '未启动';
+      el.classList.toggle('on', on);
+      toast(`${on ? '已启动' : '已停止'} ${k} 真实硬件驱动`);
+    }
+
+    function renderFaces() {
+      document.getElementById('faces-grid').innerHTML = faces.map((f, i) => `
+        <div class="face-card">
+          <div class="face-avatar">${f.name[0]}</div>
+          <h4>${f.name}</h4>
+          <p style="font-size:12px;color:#7ee787;margin:6px 0;">“${f.greet}”</p>
+          <div class="mono">${f.time} · <a href="#" style="color:#f85149" onclick="faces.splice(${i},1);renderFaces();return false;">删除</a></div>
+        </div>
+      `).join('');
+    }
+
+    function addDemoFace() {
+      const n = document.getElementById('f-name').value.trim();
+      const g = document.getElementById('f-greet').value.trim() || `你好，${n}！欢迎回家！`;
+      if (!n) return toast('请先输入熟人姓名');
+      faces.unshift({ name: n, greet: g, time: '刚刚录入' });
+      document.getElementById('f-name').value = '';
+      document.getElementById('f-greet').value = '';
+      renderFaces();
+      toast(`已录入熟人【${n}】并热更新至巡逻比对库`);
+    }
+
+    function loadDefaultWps() {
+      navWps = [
+        [2.4, -3.0], [2.4, 0.7], [1.7, 1.7], [0.0, 2.8], [-2.4, 2.6], [-1.8, -0.4], [0.0, -3.4]
+      ];
+      updateWpCnt();
+    }
+    function updateWpCnt() { document.getElementById('nav-wp-cnt').textContent = `${navWps.length} 航点`; }
+
+    function resetMapping() {
+      mapStep = 0; mapTrail = [];
+      document.getElementById('map-log').innerHTML = '<div class="evt ok">[实时] 已清空旧图，重新从 0 扫描院子...</div>';
+      toast('已重置建图进度');
+    }
+
+    function w2c(wx, wy, w, h) {
+      const sx = (w - 80) / 12, sy = (h - 60) / 10;
+      const s = Math.min(sx, sy);
+      return [w / 2 + wx * s, h / 2 - wy * s, s];
+    }
+
+    document.getElementById('c-nav').addEventListener('click', (e) => {
+      const c = e.currentTarget, r = c.getBoundingClientRect();
+      const cx = (e.clientX - r.left) * (c.width / r.width);
+      const cy = (e.clientY - r.top) * (c.height / r.height);
+      const [, , s] = w2c(0, 0, c.width, c.height);
+      navWps.push([Number(((cx - c.width / 2) / s).toFixed(2)), Number(((c.height / 2 - cy) / s).toFixed(2))]);
+      updateWpCnt();
+    });
+
+    function drawYardBase(ctx, w, h, revealRadius, rx, ry) {
+      ctx.fillStyle = '#151b26'; ctx.fillRect(0, 0, w, h);
+      const [ox, oy, s] = w2c(0, 0, w, h);
+      // 1m RViz2 grid
+      ctx.strokeStyle = 'rgba(95,118,150,0.22)'; ctx.lineWidth = 1;
+      for (let x = -6; x <= 6; x++) { ctx.beginPath(); ctx.moveTo(ox + x * s, 0); ctx.lineTo(ox + x * s, h); ctx.stroke(); }
+      for (let y = -5; y <= 5; y++) { ctx.beginPath(); ctx.moveTo(0, oy - y * s); ctx.lineTo(w, oy - y * s); ctx.stroke(); }
+
+      // Floor area
+      ctx.save();
+      if (revealRadius > 0) {
+        ctx.beginPath();
+        for (const p of mapTrail) { const [px, py] = w2c(p[0], p[1], w, h); ctx.moveTo(px + revealRadius * s, py); ctx.arc(px, py, revealRadius * s, 0, Math.PI * 2); }
+        const [crx, cry] = w2c(rx, ry, w, h);
+        ctx.moveTo(crx + revealRadius * s, cry); ctx.arc(crx, cry, revealRadius * s, 0, Math.PI * 2);
+        ctx.clip();
+      }
+      ctx.fillStyle = '#e8eef4';
+      ctx.fillRect(ox - 6 * s, oy - 5 * s, 12 * s, 10 * s);
+      // Walls
+      ctx.strokeStyle = '#0e121a'; ctx.lineWidth = 5;
+      ctx.strokeRect(ox - 6 * s, oy - 5 * s, 12 * s, 10 * s);
+      // Central flowerbed & 4 trees
+      ctx.fillStyle = '#5f6f7f';
+      ctx.beginPath(); ctx.arc(ox, oy - 0.3 * s, 0.9 * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      for (const [tx, ty] of [[4.2,3.2],[-4.2,3.2],[-4.2,-3.2],[4.2,-3.2]]) {
+        ctx.beginPath(); ctx.arc(ox + tx * s, oy - ty * s, 0.32 * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawCamFrame(canvasId, greetingOn) {
+      const c = document.getElementById(canvasId);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#79a8d6'; ctx.fillRect(0, 0, c.width, c.height * 0.55);
+      ctx.fillStyle = '#d4c9b4'; ctx.fillRect(0, c.height * 0.3, c.width, c.height * 0.35);
+      ctx.fillStyle = '#eef1f5'; ctx.fillRect(0, c.height * 0.65, c.width, c.height * 0.35);
+      // Tree
+      ctx.fillStyle = '#5c3c20'; ctx.fillRect(c.width * 0.68, c.height * 0.42, 34, 65);
+      ctx.fillStyle = '#246b2c'; ctx.beginPath(); ctx.arc(c.width * 0.68 + 17, c.height * 0.34, 48, 0, Math.PI * 2); ctx.fill();
+      // Person LaoWang
+      const px = c.width * 0.38, py = c.height * 0.36;
+      ctx.fillStyle = '#1f5a96'; ctx.fillRect(px - 18, py + 42, 36, 42);
+      ctx.fillStyle = '#f0c8a8'; ctx.beginPath(); ctx.arc(px, py + 24, 18, 0, Math.PI * 2); ctx.fill();
+      // Top HUD
+      ctx.fillStyle = '#141a24'; ctx.fillRect(0, 0, c.width, 24);
+      ctx.fillStyle = '#8ac8ff'; ctx.font = '11px monospace';
+      ctx.fillText(`YARDBOT CAM | Gallery: ${faces.length} | Live Face Compare`, 8, 16);
+      // Green recognition box
+      ctx.strokeStyle = '#2edc5a'; ctx.lineWidth = 3;
+      ctx.strokeRect(px - 24, py + 2, 48, 44);
+      ctx.fillStyle = '#2edc5a'; ctx.fillRect(px - 24, py - 18, 175, 20);
+      ctx.fillStyle = '#0b140d'; ctx.font = 'bold 11px sans-serif';
+      ctx.fillText('LaoWang [FAMILIAR] 82.4%', px - 20, py - 4);
+      if (greetingOn) {
+        ctx.fillStyle = '#1d7a3a'; ctx.fillRect(0, c.height - 32, c.width, 32);
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 13px sans-serif';
+        ctx.fillText('GREETING: 你好，老王！欢迎回家！', 12, c.height - 11);
+      }
+    }
+
+    function animate() {
+      // 1. Mapping live growth animation
+      mapStep = (mapStep + 0.012) % (Math.PI * 2);
+      const mrx = 2.9 * Math.sin(mapStep);
+      const mry = -0.2 + 2.8 * Math.cos(mapStep);
+      if (mapTrail.length < 220) mapTrail.push([mrx, mry]);
+      const cm = document.getElementById('c-map');
+      const mctx = cm.getContext('2d');
+      drawYardBase(mctx, cm.width, cm.height, 3.2, mrx, mry);
+      const [mpx, mpy, ms] = w2c(mrx, mry, cm.width, cm.height);
+      // 360 laser rays
+      mctx.strokeStyle = 'rgba(255,69,69,0.24)'; mctx.lineWidth = 1;
+      for (let a = 0; a < 36; a++) {
+        const ang = (a / 36) * Math.PI * 2;
+        mctx.beginPath(); mctx.moveTo(mpx, mpy); mctx.lineTo(mpx + Math.cos(ang) * 2.8 * ms, mpy + Math.sin(ang) * 2.8 * ms); mctx.stroke();
+      }
+      // Trail & bot
+      mctx.strokeStyle = '#3fb950'; mctx.lineWidth = 2.5; mctx.beginPath();
+      mapTrail.forEach((p, i) => { const [x, y] = w2c(p[0], p[1], cm.width, cm.height); if (i === 0) mctx.moveTo(x, y); else mctx.lineTo(x, y); });
+      mctx.stroke();
+      mctx.fillStyle = '#d2a8ff'; mctx.beginPath(); mctx.arc(mpx, mpy, 7, 0, Math.PI * 2); mctx.fill();
+      document.getElementById('map-pose').textContent = `Pose: (${mrx.toFixed(2)}, ${mry.toFixed(2)})`;
+      document.getElementById('s-area').textContent = `${Math.min(118.4, (mapTrail.length * 0.72)).toFixed(1)} m²`;
+      document.getElementById('s-upd').textContent = `${Math.floor(mapTrail.length / 4)} 帧`;
+
+      // 2. Navigation + wandering cats animation
+      const cn = document.getElementById('c-nav');
+      const nctx = cn.getContext('2d');
+      drawYardBase(nctx, cn.width, cn.height, 0, 0, 0);
+      // Unmapped obstacles
+      const [, , ns] = w2c(0, 0, cn.width, cn.height);
+      for (const [bx, by, col] of [[2.4,-1.4,'#ea580c'],[-2.4,1.2,'#eab308']]) {
+        const [x, y] = w2c(bx, by, cn.width, cn.height);
+        nctx.fillStyle = col; nctx.fillRect(x - 10, y - 10, 20, 20);
+      }
+      // Wandering cats
+      for (const cat of cats) {
+        cat.x += cat.vx; cat.y += cat.vy;
+        if (Math.abs(cat.x) > 3.6) cat.vx *= -1;
+        if (Math.abs(cat.y) > 3.1) cat.vy *= -1;
+        const [cx, cy] = w2c(cat.x, cat.y, cn.width, cn.height);
+        nctx.fillStyle = cat.color; nctx.beginPath(); nctx.arc(cx, cy, 8, 0, Math.PI * 2); nctx.fill();
+        nctx.strokeStyle = '#111827'; nctx.lineWidth = 2; nctx.stroke();
+        nctx.fillStyle = '#111827'; nctx.font = 'bold 10px sans-serif'; nctx.textAlign = 'center';
+        nctx.fillText(cat.name, cx, cy - 11);
+      }
+      // Waypoints & moving patrol bot
+      if (navWps.length > 0) {
+        nctx.strokeStyle = '#58a6ff'; nctx.lineWidth = 2; nctx.setLineDash([5, 4]); nctx.beginPath();
+        navWps.forEach((p, i) => { const [x, y] = w2c(p[0], p[1], cn.width, cn.height); if (i === 0) nctx.moveTo(x, y); else nctx.lineTo(x, y); });
+        nctx.stroke(); nctx.setLineDash([]);
+        navWps.forEach((p, i) => {
+          const [x, y] = w2c(p[0], p[1], cn.width, cn.height);
+          nctx.fillStyle = '#2f81f7'; nctx.beginPath(); nctx.arc(x, y, 10, 0, Math.PI * 2); nctx.fill();
+          nctx.fillStyle = '#fff'; nctx.font = 'bold 11px sans-serif'; nctx.textAlign = 'center'; nctx.textBaseline = 'middle';
+          nctx.fillText(String(i + 1), x, y);
+        });
+        if (patrolActive && navWps.length > 1) navT = (navT + 0.008) % navWps.length;
+        const idx = Math.floor(navT), nxt = (idx + 1) % navWps.length, f = navT - idx;
+        const rx = navWps[idx][0] * (1 - f) + navWps[nxt][0] * f;
+        const ry = navWps[idx][1] * (1 - f) + navWps[nxt][1] * f;
+        const [bx, by] = w2c(rx, ry, cn.width, cn.height);
+        nctx.fillStyle = '#d2a8ff'; nctx.beginPath(); nctx.arc(bx, by, 8, 0, Math.PI * 2); nctx.fill();
+      }
+
+      drawCamFrame('c-cam', true);
+      drawCamFrame('c-hwcam', false);
+      requestAnimationFrame(animate);
+    }
+
+    renderSensors();
+    renderHwSniff(false);
+    renderFaces();
+    loadDefaultWps();
+    document.getElementById('map-log').innerHTML = `
+      <div class="evt ok">[13:40:02] slam_toolbox 已启动，开始实时构建院子栅格地图</div>
+      <div class="evt">[13:40:14] 激光雷达 /scan 9.6 Hz 在线，已探索 38.4 m²</div>
+    `;
+    document.getElementById('nav-log').innerHTML = `
+      <div class="evt ok">[13:41:12] 识别到熟人【老王】(82.4%) → 你好，老王！欢迎回家！</div>
+      <div class="evt warn">[13:41:05] 检测到动态障碍【橘猫】靠近，Nav2 DWB 已实时绕行</div>
+      <div class="evt">[13:40:50] Nav2 A* 规划完成（173 路径点），绕过东侧未建图快递箱</div>
+    `;
+    animate();
+  </script>
+</body>
+</html>
