@@ -87,27 +87,17 @@ sudo apt-get install -y \
   python3-colcon-common-extensions python3-opencv python3-pil xvfb ffmpeg
 ```
 
-### 2. 编译 ROS 2 功能包
+### 2. 一键启动（自动编译 + 启动 Web 控制台）
 ```bash
-git clone https://github.com/ybz21/yardbot-ros2-jetson.git ~/yardbot_repo
-mkdir -p ~/ros2_slam_ws/src ~/ros2_slam_ws/maps
-cp -r ~/yardbot_repo/src/courtyard_patrol_bot ~/yardbot_repo/src/lidar_slam_sim ~/ros2_slam_ws/src/
-cp -r ~/yardbot_repo/src/yardbot_web ~/ros2_slam_ws/
-cp ~/yardbot_repo/maps/courtyard_map.* ~/ros2_slam_ws/maps/
-
-source /opt/ros/foxy/setup.bash
-cd ~/ros2_slam_ws
-PYTHONNOUSERSITE=1 colcon build
-source install/setup.bash
-```
-
-### 3. 启动 Web HTTP 控制系统
-```bash
-source /opt/ros/foxy/setup.bash
-source ~/ros2_slam_ws/install/setup.bash
-PYTHONNOUSERSITE=1 python3 ~/ros2_slam_ws/yardbot_web/server.py
+git clone https://github.com/ybz21/yardbot-ros2-jetson.git ~/yardbot
+cd ~/yardbot
+chmod +x start.sh
+./start.sh
 # 浏览器打开 http://<JETSON_IP>:8080
+# 停止服务：./start.sh --stop
 ```
+
+> 若使用 ROS 2 Foxy，强烈建议额外安装 `sudo apt-get install -y ros-foxy-rmw-cyclonedds-cpp`，`start.sh` 会自动启用 CycloneDDS 避免 FastDDS 共享内存锁问题。
 
 ### 核心 HTTP API
 | 接口 | 方法 | 说明 |

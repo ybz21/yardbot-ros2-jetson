@@ -735,7 +735,7 @@ class ProcessController:
                     pass
             self.procs = []
             subprocess.run(
-                ['bash', '-c', 'killall -9 gzserver gzclient async_slam_toolbox_node map_server amcl planner_server controller_server recoveries_server bt_navigator lifecycle_manager robot_state_publisher yard_mapper_driver face_greeter 2>/dev/null || true'],
+                ['bash', '-c', 'killall -9 gzserver gzclient async_slam_toolbox_node map_server amcl planner_server controller_server recoveries_server bt_navigator lifecycle_manager robot_state_publisher yard_mapper_driver face_greeter cat_wanderer waypoint_follower 2>/dev/null || true'],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
             self.active_stack = 'idle'
@@ -744,6 +744,7 @@ class ProcessController:
     def _spawn(self, cmd: str, use_xvfb: bool = False):
         env = os.environ.copy()
         env['PYTHONNOUSERSITE'] = '1'
+        env['RMW_IMPLEMENTATION'] = 'rmw_cyclonedds_cpp'
         if use_xvfb:
             self._ensure_xvfb()
             env['DISPLAY'] = ':98'
