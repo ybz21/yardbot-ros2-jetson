@@ -726,15 +726,20 @@ class YardBotBridge(Node):
 
     def _patrol_worker(self, waypoints, loop_patrol):
         try:
-            self.patrol_status = '等待 Nav2 服务就绪...'
-            t_wait = time.time() + 25.0
+            self.patrol_status = '等待 Nav2 与传感器 (/scan, /odom) 就绪...'
+            t_wait = time.time() + 35.0
             while not self.patrol_cancel and time.time() < t_wait:
-                if self.plan_client.server_is_ready() and self.follow_client.server_is_ready():
+                if (
+                    self.plan_client.server_is_ready()
+                    and self.follow_client.server_is_ready()
+                    and self._hz(self.ts_odom) > 0
+                    and self._hz(self.ts_scan) > 0
+                ):
                     break
                 time.sleep(0.5)
 
             if not (self.plan_client.server_is_ready() and self.follow_client.server_is_ready()):
-                self.patrol_status = 'Nav2 服务未就绪，请先启动导航系统'
+                self.patrol_status = 'Nav2 服务未就绪，请检查日志或重试'
                 self.add_event({'type': 'patrol', 'level': 'error', 'message': self.patrol_status, 'time': time.strftime('%H:%M:%S')})
                 return
 
@@ -851,10 +856,36 @@ class ProcessController:
     def _ensure_xvfb(self):
         if self.xvfb_proc is None or self.xvfb_proc.poll() is not None:
             self.xvfb_proc = subprocess.Popen(
-                ['Xvfb', ':98', '-screen', '0', '640x480x24', '+extension', 'GLX', '+render', '-noreset'],
+                ['Xvfb', ':98', '-screen', '0', '960x540x24', '+extension', 'GLX', '+render', '-noreset'],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
             time.sleep(1.0)
+
+    def _start_gazebo_capture(self):
+        self._stop_gazebo_capture()
+        env = os.environ.copy()
+        env['DISPLAY'] = ':98'
+        # Lightweight 2 FPS x11grab to JPEG for live Gazebo 3D preview in Web Console
+        cmd = [
+            'ffmpeg', '-y', '-loglevel', 'error',
+            '-f', 'x11grab', '-video_size', '960x540', '-framerate', '2', '-i', ':98',
+            '-q:v', '6', '-f', 'image2', '-update', '1', '/tmp/yardbot_gazebo.jpg',
+        ]
+        try:
+            self.gz_cap_proc = subprocess.Popen(cmd, env=env, preexec_fn=os.setsid, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            self.gz_cap_proc = None
+
+    def _stop_gazebo_capture(self):
+        p = getattr(self, 'gz_cap_proc', None)
+        if p is not None:
+            self._terminate_proc(p, wait_sec=0.4)
+            self.gz_cap_proc = None
+        try:
+            if os.path.exists('/tmp/yardbot_gazebo.jpg'):
+                os.remove('/tmp/yardbot_gazebo.jpg')
+        except Exception:
+            pass
 
     def _terminate_proc(self, p, wait_sec: float = 0.5):
         if p is None:
@@ -915,8 +946,9 @@ class ProcessController:
             self.procs = []
             if include_hw:
                 self._stop_all_hw_locked()
+            self._stop_gazebo_capture()
             subprocess.run(
-                ['bash', '-c', 'killall -9 gzserver gzclient async_slam_toolbox_node map_server amcl planner_server controller_server recoveries_server bt_navigator lifecycle_manager robot_state_publisher yard_mapper_driver face_greeter cat_wanderer waypoint_follower 2>/dev/null || true'],
+                ['bash', '-c', 'pkill -9 -f spawn_entity.py 2>/dev/null || true; killall -9 gzserver gzclient async_slam_toolbox_node map_server amcl planner_server controller_server recoveries_server bt_navigator lifecycle_manager robot_state_publisher yard_mapper_driver face_greeter cat_wanderer waypoint_follower 2>/dev/null || true'],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
             self.active_stack = 'idle'
@@ -955,8 +987,9 @@ class ProcessController:
                 self.bridge.map_stats = {'updates': 0, 'width': 0, 'height': 0, 'explored_m2': 0.0, 'occupied_cells': 0}
             if self.mode == 'sim':
                 drv = 'true' if auto_drive else 'false'
-                self._spawn(f'ros2 launch courtyard_patrol_bot yard_mapping.launch.py gui:=false driver:={drv}', use_xvfb=True)
-                msg = f'仿真建图已启动（Gazebo 院子 + slam_toolbox，{"自动巡航扫描" if auto_drive else "手动遥控模式"}）'
+                self._spawn(f'ros2 launch courtyard_patrol_bot yard_mapping.launch.py gui:=true driver:={drv}', use_xvfb=True)
+                self._start_gazebo_capture()
+                msg = f'仿真建图已启动（Gazebo 3D + slam_toolbox，{"自动巡航扫描" if auto_drive else "手动遥控模式"}）'
             else:
                 slam_cfg = os.path.join(WS_DIR, 'install/courtyard_patrol_bot/share/courtyard_patrol_bot/config/slam_params.yaml')
                 self._spawn(f'ros2 run slam_toolbox async_slam_toolbox_node --ros-args --params-file {slam_cfg} -p use_sim_time:=false', use_xvfb=False)
@@ -994,10 +1027,11 @@ class ProcessController:
             if self.mode == 'sim':
                 # Note: face recognition runs natively inside YardBotBridge so we disable duplicate face_greeter
                 self._spawn(
-                    f'ros2 launch courtyard_patrol_bot yard_patrol.launch.py gui:=false rviz:=false patrol:=false map:={map_yaml}',
+                    f'ros2 launch courtyard_patrol_bot yard_patrol.launch.py gui:=true rviz:=false patrol:=false map:={map_yaml}',
                     use_xvfb=True
                 )
-                msg = f'仿真导航系统已启动（Gazebo 院子 + Nav2 + 相机人脸比对，地图：{map_name}）'
+                self._start_gazebo_capture()
+                msg = f'仿真导航系统已启动（Gazebo 3D 院子 + Nav2 + 相机人脸比对，地图：{map_name}）'
             else:
                 nav_cfg = os.path.join(WS_DIR, 'install/courtyard_patrol_bot/share/courtyard_patrol_bot/config/nav2_params.yaml')
                 self._spawn(
@@ -1475,6 +1509,12 @@ def api_nav_patrol(body: Dict[str, Any]):
         FACE_ENGINE.greet_enabled = bool(body['greet_enabled'])
     if 'match_threshold' in body:
         FACE_ENGINE.threshold = float(body['match_threshold'])
+    # Auto-boot Nav2 stack if user clicked "开始巡逻" directly without clicking "启动导航" first
+    if PROC_CTRL.active_stack != 'navigation':
+        mname = os.path.basename(str(body.get('map', PROC_CTRL.active_map)))
+        ok_nav, msg_nav = PROC_CTRL.start_navigation(mname)
+        if not ok_nav:
+            return {'ok': False, 'message': msg_nav}
     ok, msg = ROS_BRIDGE.start_patrol_thread(body.get('waypoints', []), loop_patrol=bool(body.get('loop', False)))
     return {'ok': ok, 'message': msg}
 
@@ -1581,6 +1621,21 @@ def api_camera_snapshot():
     with ROS_BRIDGE.lock:
         jpg = ROS_BRIDGE.latest_ann_jpg
     return Response(content=jpg or make_placeholder_jpeg(), media_type='image/jpeg', headers={'Cache-Control': 'no-cache'})
+
+
+@api_v1.get('/gazebo/snapshot.jpg')
+def api_gazebo_snapshot():
+    gz_path = '/tmp/yardbot_gazebo.jpg'
+    if PROC_CTRL.mode == 'sim' and PROC_CTRL.active_stack in ('mapping', 'navigation') and os.path.isfile(gz_path):
+        try:
+            with open(gz_path, 'rb') as f:
+                data = f.read()
+            if len(data) > 512:
+                return Response(content=data, media_type='image/jpeg', headers={'Cache-Control': 'no-cache'})
+        except OSError:
+            pass
+    hint = 'Gazebo 3D Sim (Start Mapping / Nav2)' if PROC_CTRL.mode == 'sim' else 'Physical Mode (Gazebo Disabled)'
+    return Response(content=make_placeholder_jpeg(hint), media_type='image/jpeg', headers={'Cache-Control': 'no-cache'})
 
 
 @api_v1.get('/stream/camera')

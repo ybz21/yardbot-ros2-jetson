@@ -140,12 +140,31 @@ body {
 
 /* Canvas */
 .canvas-wrap {
-  flex: 1; min-height: 520px;
+  flex: 1; min-height: 360px;
   background: #0b1019; border: 1px solid #23324a; border-radius: 8px;
   display: flex; justify-content: center; align-items: center; overflow: hidden;
   padding: 6px;
 }
 canvas { display: block; height: 100%; width: auto; max-width: 100%; aspect-ratio: 4 / 3; }
+
+/* Synchronized Gazebo + Camera Live Feeds Strip (Sim=2 cols, Real=1 col) */
+.live-feeds-strip {
+  display: grid; gap: 10px; margin-top: 10px; flex-shrink: 0;
+}
+.live-feeds-strip.sim-two { grid-template-columns: 1fr 1fr; }
+.live-feeds-strip.real-one { grid-template-columns: 1fr; }
+.feed-card {
+  background: #0d1522; border: 1px solid #23334c; border-radius: 8px;
+  padding: 8px; display: flex; flex-direction: column; gap: 6px;
+}
+.feed-hdr {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 12.5px; font-weight: 700; color: #9ecbff;
+}
+.feed-img {
+  width: 100%; height: 190px; object-fit: contain; background: #070b12;
+  border-radius: 6px; border: 1px solid #1f2e45; display: block;
+}
 canvas.clickable { cursor: crosshair; }
 .legend, .canvas-legend {
   display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; font-size: 12px; color: #9eb0c7;

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import MapCanvas from '../components/MapCanvas.jsx';
-import { apiRequest } from '../api.js';
+import { apiRequest, apiUrl } from '../api.js';
 
 export default function MappingPage({
   appState,
@@ -18,6 +18,12 @@ export default function MappingPage({
   const [autoDrive, setAutoDrive] = useState(true);
   const [saveName, setSaveName] = useState('courtyard_custom');
   const [keyHint, setKeyHint] = useState('键盘: W/A/S/D · Space 急停');
+  const [feedTick, setFeedTick] = useState(Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setFeedTick(Date.now()), 750);
+    return () => clearInterval(t);
+  }, []);
 
   const sendTeleop = (vx, wz) => apiRequest('/teleop', 'POST', { vx, wz });
 
@@ -111,6 +117,19 @@ export default function MappingPage({
           <span><i className="dot red" /> 360° 实时激光射线 (/scan)</span>
           <span><i className="dot purple" /> 机器人当前位置</span>
           <span><i className="dot orange" /> 院子动态小猫</span>
+        </div>
+
+        <div className={`live-feeds-strip ${(appState?.mode || 'sim') === 'sim' ? 'sim-two' : 'real-one'}`}>
+          {(appState?.mode || 'sim') === 'sim' && (
+            <div className="feed-card">
+              <div className="feed-hdr"><span>🎮 Gazebo 3D 实时仿真视窗</span><span className="mono">仅仿真模式</span></div>
+              <img className="feed-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${feedTick}`} alt="Gazebo 3D View" />
+            </div>
+          )}
+          <div className="feed-card">
+            <div className="feed-hdr"><span>📷 前置 Camera 实时画面</span><span className="mono">含人脸识别</span></div>
+            <img className="feed-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${feedTick}`} alt="Robot Camera View" />
+          </div>
         </div>
       </div>
 

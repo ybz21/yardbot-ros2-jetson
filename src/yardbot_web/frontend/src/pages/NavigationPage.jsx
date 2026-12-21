@@ -63,7 +63,11 @@ export default function NavigationPage({
       showToast('请先在地图上点击添加至少 1 个巡逻航点');
       return;
     }
+    if (appState?.mode === 'sim' && appState?.active_stack !== 'navigation') {
+      onStartSimBoot('正在自动启动仿真导航（Gazebo 3D + Nav2）并开始巡逻...');
+    }
     const res = await apiRequest('/nav/patrol', 'POST', {
+      map: selectedMap,
       waypoints,
       loop: loopPatrol,
       greet_enabled: greetEnabled,
@@ -132,6 +136,19 @@ export default function NavigationPage({
           <span><i className="dot red" /> 实时避障雷达 (/scan)</span>
           <span><i className="dot orange" /> 走来走去的仿真猫</span>
         </div>
+
+        <div className={`live-feeds-strip ${(appState?.mode || 'sim') === 'sim' ? 'sim-two' : 'real-one'}`}>
+          {(appState?.mode || 'sim') === 'sim' && (
+            <div className="feed-card">
+              <div className="feed-hdr"><span>🎮 Gazebo 3D 实时仿真视窗</span><span className="mono">仅仿真模式</span></div>
+              <img className="feed-img" src={`${apiUrl('/gazebo/snapshot.jpg')}?t=${camTick}`} alt="Gazebo 3D View" />
+            </div>
+          )}
+          <div className="feed-card">
+            <div className="feed-hdr"><span>📷 前置 Camera · 实时人脸识别</span><span className="mono">熟人打招呼</span></div>
+            <img className="feed-img" src={`${apiUrl('/camera/snapshot.jpg')}?t=${camTick}`} alt="Robot Camera" />
+          </div>
+        </div>
       </div>
 
       <div className="side-col">
@@ -193,11 +210,6 @@ export default function NavigationPage({
             <button className="btn btn-success" onClick={startPatrol}>开始巡逻</button>
             <button className="btn btn-danger" onClick={stopPatrol}>急停</button>
           </div>
-        </div>
-
-        <div className="panel">
-          <div className="panel-hdr"><span>3. 前置相机 · 实时人脸识别</span></div>
-          <img className="cam-view" src={`${apiUrl('/camera/snapshot.jpg')}?t=${camTick}`} alt="Robot Camera" />
         </div>
 
         <div className="panel">
