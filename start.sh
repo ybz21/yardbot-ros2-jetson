@@ -2,9 +2,10 @@
 # YardBot ROS 2 Jetson — One-Click Launcher (FastAPI + React Single-Port Console)
 # Usage:
 #   ./start.sh              # Build ROS 2 if needed & start FastAPI + React on port 8080
-#   ./start.sh --build-ui   # Rebuild React (Vite) frontend dist/ before starting
-#   PORT=9090 ./start.sh    # Start on custom port
-#   ./start.sh --stop       # Stop Web Console and all background ROS 2 / Gazebo processes
+#   ./start.sh --build-ui           # Rebuild React (Vite) frontend dist/ before starting
+#   ./start.sh --install-autostart  # Install & enable systemd auto-start on boot
+#   PORT=9090 ./start.sh            # Start on custom port
+#   ./start.sh --stop               # Stop Web Console and all background ROS 2 / Gazebo processes
 set -e
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,6 +22,11 @@ if [ "${1:-}" = "--stop" ]; then
     cat_wanderer waypoint_follower 2>/dev/null || true
   echo "[YardBot] Stopped."
   exit 0
+fi
+
+if [ "${1:-}" = "--install-autostart" ]; then
+  shift
+  exec sudo "$REPO_DIR/scripts/install_autostart.sh" "$@"
 fi
 
 if [ "${1:-}" = "--build-ui" ]; then

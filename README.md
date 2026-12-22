@@ -62,6 +62,8 @@ yardbot-ros2-jetson/
 │   ├── face_detection_yunet_2023mar.onnx   # YuNet 5 点关键点人脸检测模型
 │   └── face_recognition_sface_2021dec.onnx # SFace 128 维深度特征识别模型
 ├── scripts/                           # 真机运维与出货交付脚本
+│   ├── install_autostart.sh           # 一键安装并启用 systemd 开机自启服务（支持冷重启自恢复）
+│   ├── yardbot-web.service.template   # systemd 服务单元模板
 │   ├── setup_hardware_permissions.sh  # 一键修复串口/摄像头/CAN 权限与 udev 固定别名
 │   └── factory_reset.sh               # 出货前一键重置与隐私数据/Wi-Fi 清理脚本
 ├── src/                               # 核心源码
@@ -133,6 +135,22 @@ chmod +x start.sh
 ```
 
 > 强烈建议安装 `ros-foxy-rmw-cyclonedds-cpp`，`start.sh` 会自动启用 CycloneDDS 避免 FastDDS 共享内存锁问题。
+
+### 3. 配置关机重启开机自启（systemd）
+生产或出货部署建议安装为 `systemd` 常驻服务（`After=network-online.target`、`Restart=always`、`StartLimitIntervalSec=0`），确保断电/重启后自动拉起 Web 控制台：
+```bash
+sudo ./scripts/install_autostart.sh
+# 或通过快捷参数安装：
+./start.sh --install-autostart
+
+# 验证自启状态与健康接口
+systemctl is-enabled yardbot-web.service   # enabled
+systemctl is-active yardbot-web.service    # active
+curl http://127.0.0.1:8080/api/v1/health
+
+# 卸载自启服务
+sudo ./scripts/install_autostart.sh --uninstall
+```
 
 ---
 
