@@ -94,10 +94,13 @@ body {
 .tab-panel { display: none; padding: 14px 22px 18px 22px; flex: 1; min-height: 0; }
 .tab-panel.active { display: flex; flex-direction: column; }
 .tab-panel > div { flex: 1; min-height: 0; }
-.grid-main { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(360px, 1fr); gap: 16px; align-items: stretch; }
+.grid-main { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(360px, 1fr); gap: 16px; align-items: start; }
 .grid-faces { display: grid; grid-template-columns: 440px 1fr; gap: 16px; align-items: stretch; }
 .grid-hw { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: stretch; }
-.map-panel { display: flex; flex-direction: column; min-height: 0; }
+.map-panel {
+  display: flex; flex-direction: column; min-height: 0;
+  height: calc(100vh - 190px); min-height: 580px;
+}
 .hw-list {
   background: #0c1320; border: 1px solid #22334c; border-radius: 7px;
   padding: 8px; max-height: 180px; overflow-y: auto; font-size: 12px;
@@ -113,8 +116,11 @@ body {
   background: #1c283d; color: #8b9bb4; font-weight: 700;
 }
 .hw-pill.on { background: #1d4d2c; color: #56d364; }
-.side-col { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-.side-col > .panel:last-child { flex: 1; display: flex; flex-direction: column; min-height: 180px; }
+.side-col {
+  display: flex; flex-direction: column; gap: 12px; min-height: 0;
+  max-height: calc(100vh - 190px); overflow-y: auto; padding-right: 4px;
+}
+.side-col > .panel:last-child { flex: 0 0 auto; display: flex; flex-direction: column; min-height: 160px; }
 .panel {
   background: #131c2c; border: 1px solid #24344d; border-radius: 10px; padding: 14px;
 }
@@ -140,29 +146,29 @@ body {
 
 /* Canvas */
 .canvas-wrap {
-  flex: 1.35; min-height: 400px;
+  flex: 1 1 auto; min-height: 240px;
   background: #0b1019; border: 1px solid #23324a; border-radius: 8px;
   display: flex; justify-content: center; align-items: center; overflow: hidden;
   padding: 6px;
 }
-canvas { display: block; height: 100%; width: auto; max-width: 100%; aspect-ratio: 4 / 3; }
+canvas { display: block; height: 100%; width: auto; max-width: 100%; max-height: 100%; aspect-ratio: 4 / 3; }
 
 /* Synchronized Gazebo + Camera Live Feeds Strip (Sim=2 cols, Real=1 col) */
 .live-feeds-strip {
-  display: grid; gap: 12px; margin-top: 10px; flex-shrink: 0;
+  display: grid; gap: 12px; margin-top: 8px; flex-shrink: 0;
 }
 .live-feeds-strip.sim-two { grid-template-columns: 1fr 1fr; }
 .live-feeds-strip.real-one { grid-template-columns: 1fr; }
 .feed-card {
   background: #0d1522; border: 1px solid #23334c; border-radius: 8px;
-  padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+  padding: 7px 9px; display: flex; flex-direction: column; gap: 5px;
 }
 .feed-hdr {
   display: flex; justify-content: space-between; align-items: center;
   font-size: 12.5px; font-weight: 700; color: #9ecbff;
 }
 .feed-img {
-  width: 100%; height: clamp(220px, 28vh, 320px); object-fit: contain; background: #070b12;
+  width: 100%; height: clamp(165px, 24vh, 250px); object-fit: contain; background: #070b12;
   border-radius: 6px; border: 1px solid #1f2e45; display: block;
 }
 canvas.clickable { cursor: crosshair; }
