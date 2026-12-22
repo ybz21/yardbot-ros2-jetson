@@ -20,7 +20,7 @@ import time
 import urllib.parse
 import zipfile
 from collections import deque
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 import urllib.request
 import urllib.error
 
@@ -514,10 +514,20 @@ def extract_face_descriptor(bgr_face: np.ndarray) -> np.ndarray:
     return desc
 
 
+FACE_ALGO_META = {
+    'yunet_arcface': ('InsightFace ArcFace (MobileFaceNet 512-D ONNX · 超高精度)', 0.40, 'ArcFace-512D'),
+    'yunet_sface': ('OpenCV SFace ONNX (128-D 余弦相似度)', 0.45, 'SFace-Cos'),
+    'yunet_sface_l2': ('OpenCV SFace ONNX (128-D 欧氏距离 L2 严格模式)', 0.48, 'SFace-L2'),
+    'haar_hog': ('Haar + CLAHE/HOG/色彩融合（零模型极速传统算法）', 0.70, 'Haar+HOG'),
+}
+
+
 class FaceEngine:
-    """Thread-safe local face detector & familiar-person gallery.
-    Prefers deep learning OpenCV YuNet + SFace (128-D ONNX embeddings with 5-point alignment),
-    and automatically falls back to Haar + CLAHE/HOG/Color if ONNX models are unavailable.
+    """Thread-safe local face detector & familiar-person gallery supporting 4 live-switchable algorithms:
+      1. yunet_arcface  : YuNet 5-pt align + InsightFace MobileFaceNet ArcFace (512-D ONNX)
+      2. yunet_sface    : YuNet 5-pt align + OpenCV SFace (128-D ONNX Cosine)
+      3. yunet_sface_l2 : YuNet 5-pt align + OpenCV SFace (128-D ONNX Normalized L2)
+      4. haar_hog       : Zero-model Haar + CLAHE/HOG/YCrCb-HSV fallback
     """
     def __init__(self, faces_dir: str, meta_file: str):
         self.faces_dir = faces_dir
@@ -531,13 +541,14 @@ class FaceEngine:
         self.banner_until = 0.0
 
         self.backend = 'haar_hog'
-        self.backend_label = 'Haar + CLAHE/HOG (Fallback)'
-        self.threshold = 0.70
+        self.backend_label = FACE_ALGO_META['haar_hog'][0]
+        self.threshold = FACE_ALGO_META['haar_hog'][1]
         self.yunet = None
         self.sface = None
+        self.arcface_net = None
         self.detector = None
 
-        # 1. Try Deep Learning YuNet + SFace ONNX (OpenCV >= 4.5.4)
+        # 1. Load ONNX deep face models if available
         model_dirs = [
             os.path.join(WS_DIR, 'models'),
             os.path.join(os.path.dirname(os.path.dirname(BASE_DIR)), 'models'),
@@ -547,25 +558,42 @@ class FaceEngine:
             for mdir in model_dirs:
                 yn_path = os.path.join(mdir, 'face_detection_yunet_2023mar.onnx')
                 sf_path = os.path.join(mdir, 'face_recognition_sface_2021dec.onnx')
+                af_path = os.path.join(mdir, 'mobilefacenet_arcface.onnx')
                 if os.path.isfile(yn_path) and os.path.isfile(sf_path):
                     try:
                         self.yunet = cv2.FaceDetectorYN.create(yn_path, '', (320, 320), 0.72, 0.3, 5000)
                         self.sface = cv2.FaceRecognizerSF.create(sf_path, '')
-                        self.backend = 'yunet_sface'
-                        self.backend_label = 'YuNet + SFace ONNX (128-D Deep)'
-                        self.threshold = 0.45
-                        break
                     except Exception:
                         self.yunet = None
                         self.sface = None
+                if os.path.isfile(af_path) and hasattr(cv2, 'dnn') and hasattr(cv2.dnn, 'readNetFromONNX'):
+                    try:
+                        self.arcface_net = cv2.dnn.readNetFromONNX(af_path)
+                    except Exception:
+                        self.arcface_net = None
+                if self.yunet is not None:
+                    break
 
-        # 2. Fallback Haar Cascade detector
+        # Choose strongest available default backend
+        if self.yunet is not None and self.sface is not None and self.arcface_net is not None:
+            self.backend = 'yunet_arcface'
+        elif self.yunet is not None and self.sface is not None:
+            self.backend = 'yunet_sface'
+        else:
+            self.backend = 'haar_hog'
+        self.backend_label = FACE_ALGO_META[self.backend][0]
+        self.threshold = FACE_ALGO_META[self.backend][1]
+
+        # 2. Fallback Haar Cascade detector (supports both apt opencv4 and pip opencv-python)
         if hasattr(cv2, 'CascadeClassifier'):
-            for path in (
+            cv2_haar_dir = getattr(getattr(cv2, 'data', None), 'haarcascades', '') or ''
+            haar_candidates = [
+                os.path.join(cv2_haar_dir, 'haarcascade_frontalface_default.xml') if cv2_haar_dir else '',
                 '/usr/share/opencv4/haarcascades/haarcascade_frontalface_default.xml',
                 '/usr/share/opencv4/haarcascades/haarcascade_frontalface_alt2.xml',
-            ):
-                if os.path.exists(path):
+            ]
+            for path in haar_candidates:
+                if path and os.path.exists(path):
                     d = cv2.CascadeClassifier(path)
                     if not d.empty():
                         self.detector = d
@@ -573,6 +601,38 @@ class FaceEngine:
 
         self._ensure_default_face()
         self.reload()
+
+    def available_algorithms(self) -> List[Dict[str, Any]]:
+        has_sf = self.yunet is not None and self.sface is not None
+        has_af = has_sf and self.arcface_net is not None
+        avail = {
+            'yunet_arcface': has_af,
+            'yunet_sface': has_sf,
+            'yunet_sface_l2': has_sf,
+            'haar_hog': True,
+        }
+        return [
+            {
+                'id': aid,
+                'name': meta[0],
+                'default_threshold': meta[1],
+                'available': avail[aid],
+            }
+            for aid, meta in FACE_ALGO_META.items()
+        ]
+
+    def set_algorithm(self, algo_id: str) -> Tuple[bool, str]:
+        if algo_id not in FACE_ALGO_META:
+            return False, f'不支持的人脸算法: {algo_id}'
+        avail_map = {a['id']: a['available'] for a in self.available_algorithms()}
+        if not avail_map.get(algo_id, False):
+            return False, f'算法 {algo_id} 所需 ONNX 模型未就绪，请检查 models/ 目录'
+        with self.lock:
+            self.backend = algo_id
+            self.backend_label = FACE_ALGO_META[algo_id][0]
+            self.threshold = FACE_ALGO_META[algo_id][1]
+        self.reload()
+        return True, f'已切换人脸比对算法为：{self.backend_label}（推荐阈值 {int(self.threshold * 100)}%）'
 
     def _ensure_default_face(self):
         # Seed default familiar face "老王" if gallery is empty and package asset exists
@@ -608,7 +668,7 @@ class FaceEngine:
     def detect_faces(self, bgr: np.ndarray):
         if bgr is None:
             return []
-        if self.backend == 'yunet_sface' and self.yunet is not None:
+        if (self.backend.startswith('yunet_') or self.detector is None) and self.yunet is not None:
             raw_faces = self._detect_yunet(bgr)
             return [(int(f[0]), int(f[1]), int(f[2]), int(f[3])) for f in raw_faces]
         if self.detector is None:
@@ -619,7 +679,17 @@ class FaceEngine:
         return faces if len(faces) > 0 else []
 
     def _extract_embedding(self, bgr: np.ndarray, yunet_row=None):
-        if self.backend == 'yunet_sface' and self.sface is not None:
+        if self.backend == 'yunet_arcface' and self.arcface_net is not None and self.sface is not None:
+            if yunet_row is not None:
+                aligned = self.sface.alignCrop(bgr, yunet_row)
+            else:
+                aligned = cv2.resize(bgr, (112, 112), interpolation=cv2.INTER_AREA)
+            blob = cv2.dnn.blobFromImage(aligned, 1.0 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=True)
+            self.arcface_net.setInput(blob)
+            emb = self.arcface_net.forward().flatten().astype(np.float32)
+            emb /= (np.linalg.norm(emb) + 1e-6)
+            return emb
+        if self.backend in ('yunet_sface', 'yunet_sface_l2') and self.sface is not None:
             if yunet_row is not None:
                 aligned = self.sface.alignCrop(bgr, yunet_row)
             else:
@@ -628,6 +698,11 @@ class FaceEngine:
         return extract_face_descriptor(bgr)
 
     def _match_embedding(self, emb1, emb2) -> float:
+        if self.backend == 'yunet_arcface':
+            return float(np.dot(emb1, emb2))
+        if self.backend == 'yunet_sface_l2' and self.sface is not None:
+            dist = float(self.sface.match(emb1, emb2, cv2.FaceRecognizerSF_FR_NORM_L2))
+            return max(0.0, min(1.0, 1.0 - dist / 2.0))
         if self.backend == 'yunet_sface' and self.sface is not None:
             return float(self.sface.match(emb1, emb2, cv2.FaceRecognizerSF_FR_COSINE))
         return float(np.dot(emb1, emb2))
@@ -650,7 +725,7 @@ class FaceEngine:
                 img = cv2.imread(fpath)
                 if img is None:
                     continue
-                if self.backend == 'yunet_sface' and self.yunet is not None:
+                if self.backend.startswith('yunet_') and self.yunet is not None:
                     raw_faces = self._detect_yunet(img)
                     if len(raw_faces) > 0:
                         best_row = max(raw_faces, key=lambda r: float(r[2]) * float(r[3]))
@@ -759,14 +834,14 @@ class FaceEngine:
             tts_on = self.tts_enabled
 
         cv2.rectangle(ann, (0, 0), (ann.shape[1], 30), (16, 22, 32), -1)
-        eng_tag = 'YuNet+SFace' if self.backend == 'yunet_sface' else 'Haar+HOG'
+        eng_tag = FACE_ALGO_META.get(self.backend, ('', 0.5, 'Haar+HOG'))[2]
         cv2.putText(
             ann,
             f'YARDBOT [{eng_tag}] | Gallery: {len(gallery)} | Greet: {"ON" if greet_on else "OFF"} | Thresh: {thresh:.2f}',
             (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (130, 200, 255), 1, cv2.LINE_AA
         )
 
-        if self.backend == 'yunet_sface' and self.yunet is not None:
+        if self.backend.startswith('yunet_') and self.yunet is not None:
             raw_faces = self._detect_yunet(frame)
             detections = [((max(0, int(r[0])), max(0, int(r[1])), int(r[2]), int(r[3])), r) for r in raw_faces]
         else:
@@ -1749,7 +1824,13 @@ def _build_state_payload() -> Dict[str, Any]:
         'greet_enabled': bool(getattr(FACE_ENGINE, 'greet_enabled', True)),
         'tts_enabled': bool(getattr(FACE_ENGINE, 'tts_enabled', True)),
         'match_threshold': float(getattr(FACE_ENGINE, 'threshold', 0.45)),
-        'face_backend': FACE_ENGINE.backend_label if isinstance(getattr(FACE_ENGINE, 'backend_label', None), str) else 'YuNet + SFace ONNX',
+        'face_backend': FACE_ENGINE.backend_label if isinstance(getattr(FACE_ENGINE, 'backend_label', None), str) else 'InsightFace ArcFace (512-D ONNX)',
+        'face_algorithm': getattr(FACE_ENGINE, 'backend', 'yunet_arcface') if isinstance(getattr(FACE_ENGINE, 'backend', None), str) else 'yunet_arcface',
+        'face_algorithms': (
+            FACE_ENGINE.available_algorithms()
+            if isinstance(FACE_ENGINE, FaceEngine)
+            else []
+        ),
         'sensors': ROS_BRIDGE.probe_sensors(PROC_CTRL.mode),
         'sys': get_jetson_sysinfo(),
         'robot_pose': pose,
@@ -2524,6 +2605,7 @@ def api_list_faces():
         'tts_enabled': getattr(FACE_ENGINE, 'tts_enabled', True),
         'backend': getattr(FACE_ENGINE, 'backend', 'haar_hog'),
         'backend_label': getattr(FACE_ENGINE, 'backend_label', 'Haar + CLAHE/HOG'),
+        'algorithms': FACE_ENGINE.available_algorithms() if isinstance(FACE_ENGINE, FaceEngine) else [],
     }
 
 
@@ -2541,6 +2623,13 @@ def api_face_image(filename: str):
 
 @api_v1.post('/faces/config')
 def api_faces_config(body: Dict[str, Any]):
+    algo_msg = ''
+    if 'algorithm' in body and hasattr(FACE_ENGINE, 'set_algorithm'):
+        ok_a, msg_a = FACE_ENGINE.set_algorithm(str(body['algorithm']))
+        if not ok_a:
+            return JSONResponse({'ok': False, 'error': msg_a}, status_code=400)
+        algo_msg = msg_a
+        ROS_BRIDGE.add_event({'type': 'face', 'level': 'info', 'message': msg_a, 'time': time.strftime('%H:%M:%S')})
     if 'greet_enabled' in body:
         FACE_ENGINE.greet_enabled = bool(body['greet_enabled'])
     if 'tts_enabled' in body:
@@ -2549,9 +2638,12 @@ def api_faces_config(body: Dict[str, Any]):
         FACE_ENGINE.threshold = float(body['match_threshold'])
     return {
         'ok': True,
+        'message': algo_msg or '人脸识别配置已更新',
         'greet_enabled': FACE_ENGINE.greet_enabled,
         'tts_enabled': getattr(FACE_ENGINE, 'tts_enabled', True),
         'threshold': FACE_ENGINE.threshold,
+        'backend': getattr(FACE_ENGINE, 'backend', 'haar_hog'),
+        'backend_label': getattr(FACE_ENGINE, 'backend_label', 'Haar + CLAHE/HOG'),
     }
 
 

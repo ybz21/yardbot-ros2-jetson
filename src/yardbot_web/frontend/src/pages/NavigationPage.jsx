@@ -436,8 +436,34 @@ export default function NavigationPage({
               {ttsTesting ? '播报中...' : '试听'}
             </button>
           </div>
+          <div className="form-row" style={{ marginBottom: 6 }}>
+            <span className="mono" style={{ whiteSpace: 'nowrap' }}>🧠 人脸算法</span>
+            <select
+              value={appState?.face_algorithm || 'yunet_arcface'}
+              onChange={async (e) => {
+                const res = await apiRequest('/faces/config', 'POST', { algorithm: e.target.value });
+                if (res.ok) {
+                  if (typeof res.threshold === 'number') setThreshold(res.threshold);
+                  showToast(res.message || '已切换人脸比对算法');
+                } else {
+                  showToast(res.error || '切换失败');
+                }
+              }}
+            >
+              {(appState?.face_algorithms?.length ? appState.face_algorithms : [
+                { id: 'yunet_arcface', name: 'InsightFace ArcFace (512-D ONNX · 超高精度)', available: true },
+                { id: 'yunet_sface', name: 'OpenCV SFace ONNX (128-D 余弦)', available: true },
+                { id: 'yunet_sface_l2', name: 'OpenCV SFace ONNX (128-D L2 严格)', available: true },
+                { id: 'haar_hog', name: 'Haar + CLAHE/HOG (零模型极速)', available: true },
+              ]).map((a) => (
+                <option key={a.id} value={a.id} disabled={!a.available}>
+                  {a.name}{a.available ? '' : ' (未装模型)'}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="range-row">
-            <span>比对阈值（{appState?.face_backend || 'YuNet+SFace'}）：<b>{Math.round(threshold * 100)}%</b></span>
+            <span>比对阈值：<b>{Math.round(threshold * 100)}%</b></span>
             <input
               type="range" min="0.30" max="0.90" step="0.02"
               value={threshold}

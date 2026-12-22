@@ -3,6 +3,8 @@ import { apiRequest, apiUrl } from '../api.js';
 
 export default function FacesPage({ showToast }) {
   const [faces, setFaces] = useState([]);
+  const [faceAlgo, setFaceAlgo] = useState('yunet_arcface');
+  const [faceAlgos, setFaceAlgos] = useState([]);
   const [name, setName] = useState('');
   const [greeting, setGreeting] = useState('');
   const [uploadB64, setUploadB64] = useState('');
@@ -11,6 +13,19 @@ export default function FacesPage({ showToast }) {
   const refreshFaces = async () => {
     const d = await apiRequest('/faces');
     setFaces(d.faces || []);
+    if (d.backend) setFaceAlgo(d.backend);
+    if (Array.isArray(d.algorithms)) setFaceAlgos(d.algorithms);
+  };
+
+  const switchFaceAlgo = async (nextAlgo) => {
+    setFaceAlgo(nextAlgo);
+    const res = await apiRequest('/faces/config', 'POST', { algorithm: nextAlgo });
+    if (res.ok) {
+      showToast(res.message || `已切换人脸比对算法：${nextAlgo}`);
+    } else {
+      showToast(res.error || '切换失败');
+      refreshFaces();
+    }
   };
 
   useEffect(() => {
@@ -105,7 +120,26 @@ export default function FacesPage({ showToast }) {
       <div className="panel">
         <div className="panel-hdr">
           <span>已录入熟人底库</span>
-          <button className="btn-sm" onClick={refreshFaces}>刷新</button>
+          <div className="view-actions">
+            <select
+              value={faceAlgo}
+              onChange={(e) => switchFaceAlgo(e.target.value)}
+              style={{ maxWidth: 270, padding: '4px 8px', fontSize: 12 }}
+              title="切换本地人脸比对模型算法"
+            >
+              {(faceAlgos.length ? faceAlgos : [
+                { id: 'yunet_arcface', name: 'InsightFace ArcFace (512-D ONNX)', available: true },
+                { id: 'yunet_sface', name: 'OpenCV SFace (128-D 余弦)', available: true },
+                { id: 'yunet_sface_l2', name: 'OpenCV SFace (128-D L2 严格)', available: true },
+                { id: 'haar_hog', name: 'Haar + CLAHE/HOG (零模型)', available: true },
+              ]).map((a) => (
+                <option key={a.id} value={a.id} disabled={!a.available}>
+                  🧠 {a.name}{a.available ? '' : ' (未装模型)'}
+                </option>
+              ))}
+            </select>
+            <button className="btn-sm" onClick={refreshFaces}>刷新</button>
+          </div>
         </div>
         <div className="faces-gallery">
           {faces.length === 0 ? (
