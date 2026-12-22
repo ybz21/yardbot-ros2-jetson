@@ -333,16 +333,22 @@ class TestFastAPIEndpointsAndLifecycle(unittest.TestCase):
         fdir = os.path.join(self.tmp.name, 'faces_test')
         os.makedirs(fdir, exist_ok=True)
         fe = self.srv.FaceEngine(fdir, os.path.join(fdir, 'meta.json'))
-        self.assertEqual(fe.backend, 'yunet_sface')
+        self.assertEqual(fe.backend, 'yunet_arcface')
         img_lw = self.srv.cv2.imread(laowang)
         img_st = self.srv.cv2.imread(stranger)
         fe.enroll('老王', '你好老王', img_lw)
-        events = []
-        fe.process_frame(img_lw, event_cb=events.append)
-        self.assertTrue(any(e['type'] == 'familiar_greeting' for e in events))
-        events.clear()
-        fe.process_frame(img_st, event_cb=events.append)
-        self.assertTrue(any(e['type'] == 'stranger_detected' for e in events))
+
+        for algo in ('yunet_arcface', 'yunet_sface', 'yunet_sface_l2', 'haar_hog'):
+            ok, _ = fe.set_algorithm(algo)
+            self.assertTrue(ok, f'Failed to switch to {algo}')
+            fe.last_greet_ts.clear()
+            events = []
+            fe.process_frame(img_lw, event_cb=events.append)
+            self.assertTrue(any(e['type'] == 'familiar_greeting' for e in events), f'{algo} failed familiar_greeting')
+            if algo != 'haar_hog':
+                events.clear()
+                fe.process_frame(img_st, event_cb=events.append)
+                self.assertTrue(any(e['type'] == 'stranger_detected' for e in events), f'{algo} failed stranger_detected')
 
     def test_system_checkup_endpoint(self):
         fake_sniff = {
