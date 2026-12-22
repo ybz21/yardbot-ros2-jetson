@@ -1,0 +1,19 @@
+[Unit]
+Description=YardBot ROS 2 FastAPI + React Web Control Console
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__WEB_DIR__
+Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
+Environment=YARDBOT_PORT=__PORT__
+Environment=YARDBOT_WS_DIR=__WS_DIR__
+ExecStart=/bin/bash -c "source /opt/ros/foxy/setup.bash && [ -f __WS_DIR__/install/setup.bash ] && source __WS_DIR__/install/setup.bash; exec python3 __WEB_DIR__/server.py"
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
